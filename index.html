@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#141b24">
 <title>River Command</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌉</text></svg>">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head><body>
 <div id="game" hidden>
   <canvas id="cv"></canvas>
@@ -18,12 +18,14 @@
     <button id="bPause" title="Pause">⏸️</button>
     <button id="bFit" title="Fit map">🗺️</button>
     <button id="bSpeed" title="Speed" hidden>1×</button>
+    <button id="bTree" title="Command tree">🌳</button>
     <button id="bQuit" title="Leave">🚪</button>
   </div>
   <div id="feed"></div>
   <div id="banner" hidden></div>
   <canvas id="mini" width="150" height="92"></canvas>
   <div id="sheet" hidden></div>
+  <div id="tree" hidden></div>
   <div id="bottom">
     <div id="chips"></div>
     <div id="plts"></div>
@@ -34,10 +36,20 @@
   <div class="card">
     <div class="logo">🔵 🌉 🔴</div>
     <h1>River Command</h1>
-    <div id="lMain">
-      <button id="bCreate" class="big primary">👥 Create room</button>
-      <div class="row"><input id="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="bJoin" class="big">Join ➜</button></div>
-      <button id="bPractice" class="big">🤖 Practice vs AI</button>
+    <div class="namerow"><span>🙂</span><input id="pname" maxlength="14" placeholder="Name" autocomplete="off" spellcheck="false"></div>
+
+    <div id="lMain" class="pane">
+      <button id="bContSolo" class="big cont" hidden>▶️ 🧍 <small id="contSoloInfo"></small></button>
+      <button id="bContOn" class="big cont" hidden>▶️ 🌐 <small id="contOnInfo"></small></button>
+      <div class="sizes" id="sizes" hidden>
+        <button data-size="0" class="on"><span>🎖️</span>Company</button>
+        <button data-size="1"><span>⭐⭐</span>Battalion</button>
+        <button data-size="2"><span>⭐⭐⭐</span>Brigade</button>
+      </div>
+      <div class="twobig">
+        <button id="bPractice" class="big"><span>🧍</span>Solo</button>
+        <button id="bPublic" class="big primary"><span>🌐</span>Public game</button>
+      </div>
       <div class="how">
         <div><span>👆🌉</span>Tap a spot</div>
         <div><span>⚔️🛡️👁️</span>Pick a task</div>
@@ -45,12 +57,34 @@
         <div><span>🏆</span>Hold bridges to score</div>
       </div>
     </div>
-    <div id="lWait" hidden>
-      <div class="muted">🔵 You are Blue</div>
-      <div id="bigCode"></div>
-      <button id="bShare" class="big primary">🔗 Share link</button>
-      <p class="pulse">⏳ Waiting for 🔴…</p>
-      <button id="bCancel">✕ Cancel</button>
+
+    <div id="lPublic" class="pane" hidden>
+      <button id="bHost" class="big primary"><span>🏠</span> Host a game</button>
+      <div class="lbl2">🌐 Open games</div>
+      <div id="glist" class="glist"></div>
+      <button id="bBack1" class="big">⬅️ Back</button>
+    </div>
+
+    <div id="lHost" class="pane" hidden>
+      <div class="lbl2">🏠 Host a game</div>
+      <div class="namerow"><span>🏷️</span><input id="gname" maxlength="24" placeholder="Game name" autocomplete="off" spellcheck="false"></div>
+      <div class="namerow"><span>🔒</span><input id="gpw" type="password" maxlength="24" placeholder="Password (optional)" autocomplete="off"></div>
+      <button id="bHostGo" class="big primary">▶️ Start</button>
+      <button id="bBack2" class="big">⬅️ Back</button>
+    </div>
+
+    <div id="lPw" class="pane" hidden>
+      <div class="lbl2">🔒 <span id="pwName"></span></div>
+      <div class="namerow"><span>🔑</span><input id="jpw" type="password" maxlength="24" placeholder="Password" autocomplete="off"></div>
+      <button id="bPwGo" class="big primary">➜ Join</button>
+      <button id="bBack3" class="big">⬅️ Back</button>
+    </div>
+
+    <div id="lWait" class="pane" hidden>
+      <div class="muted" id="waitSide">🔵 You are Blue</div>
+      <div class="waiticon pulse" id="waitIcon">⏳</div>
+      <p class="pulse" id="waitTxt">⏳ Waiting for 🔴…</p>
+      <button id="bCancel" class="big">✕ Cancel</button>
     </div>
     <p id="lMsg" class="msg"></p>
   </div>
@@ -66,11 +100,11 @@
     <button id="bHome" class="big">🏠 Lobby</button>
   </div>
 </div>
-<script src="js/rng.js?v=1"></script>
-<script src="js/map.js?v=1"></script>
-<script src="js/brain.js?v=1"></script>
-<script src="js/sim.js?v=1"></script>
-<script src="js/render.js?v=1"></script>
-<script src="js/net.js?v=1"></script>
-<script src="js/ui.js?v=1"></script>
+<script src="js/rng.js?v=3"></script>
+<script src="js/map.js?v=3"></script>
+<script src="js/brain.js?v=3"></script>
+<script src="js/sim.js?v=3"></script>
+<script src="js/render.js?v=3"></script>
+<script src="js/net.js?v=3"></script>
+<script src="js/ui.js?v=3"></script>
 </body></html>

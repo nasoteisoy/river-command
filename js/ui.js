@@ -107,7 +107,7 @@
 
   // ---------- orders ----------
   function send(o) {
-    if (G.mode === 'guest') { Net.req(G.net.code, 'o', 'POST', Object.assign({ r: G.net.round }, o)).catch(() => {}); }
+    if (G.mode === 'guest') { Net.req('games/' + G.net.id + '/o', 'POST', Object.assign({ r: G.net.round }, o)).catch(() => {}); }
     else if (o.a === 'pause') G.B.paused = !!o.v;
     else Sim.order(G.B, 0, o);
     if (o.a === 'add') G.S.local.push({ s: o.s, k: o.k, at: performance.now() });
@@ -264,56 +264,133 @@
   requestAnimationFrame(frame);
 
   // ---------- solo ----------
-  function solo() {
-    leaveNet(); G.mode = 'solo';
-    G.B = Sim.create(DL.randomSeed(), [0, 1]);
+  const LS = Net.ls;
+  const SIZE_ICON = ['🎖️', '⭐⭐', '⭐⭐⭐'];
+  let soloSaveAt = 0;
+  function solo(saved) {
+    leaveNet(false); G.mode = 'solo';
+    G.B = saved ? Sim.load(saved.b) : Sim.create(DL.randomSeed(), [0, 1]);
     startView(G.B.seed, G.B.map, 0); refresh();
+    soloSaveAt = 0;
+  }
+  function saveSolo() {
+    if (G.mode !== 'solo' || !G.B) return;
+    if (G.B.over) return LS.del('rc-solo');
+    LS.set('rc-solo', { at: Date.now(), size: G.B.size || 0, t: Math.round(G.B.time), b: Sim.save(G.B) });
   }
 
-  // ---------- online ----------
+  // ---------- lobby screens ----------
   const msg = (t) => { $('lMsg').textContent = t; };
-  const link = (c) => location.origin + location.pathname + '#' + c;
-  function leaveNet() {
+  const PANES = ['lMain', 'lPublic', 'lHost', 'lPw', 'lWait'];
+  let listOff = null, listData = null, listTick = null, pwTarget = null;
+  function pane(id) {
+    $('lobby').hidden = false; $('game').hidden = true; $('endS').hidden = true;
+    for (const p of PANES) $(p).hidden = p !== id;
+    msg('');
+    if (id !== 'lPublic') stopList();
+    if (id === 'lMain') refreshContinue();
+  }
+  const myName = () => ($('pname').value || '').trim().slice(0, 14) || 'Player';
+  $('pname').value = LS.get('rc-name') || '';
+  $('pname').oninput = () => LS.set('rc-name', $('pname').value.trim().slice(0, 14));
+  const fmtT = (t) => { try { return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (e) { return ''; } };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const STALE = 120000;
+
+  function refreshContinue() {
+    const sv = LS.get('rc-solo');
+    $('bContSolo').hidden = !(sv && sv.b);
+    if (sv) $('contSoloInfo').textContent = SIZE_ICON[sv.size || 0] + ' ' + fmtT(sv.at);
+    const m = LS.get('rc-mine');
+    $('bContOn').hidden = !m;
+    if (m) $('contOnInfo').textContent = (m.role === 'host' ? '🔵 ' : '🔴 ') + (m.name || '') ;
+  }
+
+  function stopList() { if (listOff) listOff(); listOff = null; clearInterval(listTick); listTick = null; }
+  function openPublic() {
+    pane('lPublic');
+    $('glist').innerHTML = '<div class="empty">⏳</div>';
+    listOff = Net.listen('lobby', (d) => { listData = d || {}; renderList(); });
+    listTick = setInterval(renderList, 10000);
+  }
+  function renderList() {
+    if ($('lPublic').hidden || !listData) return;
+    const now = Date.now(), mine = LS.get('rc-mine');
+    const rows = Object.entries(listData).filter(([id, g]) => g && now - (g.at || 0) < STALE && (!g.full || (mine && mine.id === id)))
+      .sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+    // tidy very old leftovers
+    for (const [id, g] of Object.entries(listData)) if (g && now - (g.at || 0) > 86400000) Net.req('lobby/' + id, 'DELETE').catch(() => {});
+    if (!rows.length) { $('glist').innerHTML = '<div class="empty">🌐 ∅</div>'; return; }
+    $('glist').innerHTML = rows.map(([id, g]) => '<button class="g" data-id="' + esc(id) + '"><span style="font-size:24px">' + (g.lock ? '🔒' : '🌐') + '</span>' +
+      '<span class="gi"><b>' + esc(g.name) + '</b><small>' + esc(g.host || '') + ' · ' + fmtT(g.made || g.at) + ' · ' + SIZE_ICON[g.size || 0] + '</small></span><span>➜</span></button>').join('');
+  }
+  $('glist').onclick = (e) => {
+    const b = e.target.closest('.g'); if (!b) return;
+    const id = b.dataset.id, g = listData && listData[id]; if (!g) return;
+    const mine = LS.get('rc-mine');
+    if (mine && mine.id === id) return resumeOnline();
+    if (g.lock) { pwTarget = id; pane('lPw'); $('pwName').textContent = g.name; $('jpw').value = ''; $('jpw').focus(); return; }
+    joinGame(id, '');
+  };
+
+  // ---------- online ----------
+  const G_ = (id, p) => 'games/' + id + (p ? '/' + p : '');
+  function leaveNet(quit) {
     const N = G.net; if (!N) return;
     G.net = null; N.off.forEach(f => f()); clearInterval(N.iv);
-    if (N.host) { Net.req(N.code, 'meta/left', 'PUT', 1, true).catch(() => {}); try { localStorage.removeItem('rc-save'); } catch (e) {} }
-    else Net.req(N.code, 'g', 'PUT', 0, true).catch(() => {});
+    if (!quit) { if (N.host && G.B) saveHost(true); return; } // reload / navigation: keep everything
+    LS.del('rc-mine');
+    if (N.host) {
+      Net.req('lobby/' + N.id, 'DELETE', undefined, true).catch(() => {});
+      Net.req(G_(N.id, 'meta/left'), 'PUT', 1, true).catch(() => {});
+    } else Net.req(G_(N.id, 'g'), 'PUT', 0, true).catch(() => {});
   }
   function home() {
-    leaveNet(); G.mode = null; G.B = null; G.S = null;
-    $('game').hidden = true; $('endS').hidden = true; $('lobby').hidden = false; $('lMain').hidden = false; $('lWait').hidden = true;
-    history.replaceState(null, '', location.pathname + location.search);
+    saveSolo();
+    leaveNet(true); G.mode = null; G.B = null; G.S = null;
+    pane('lMain');
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   }
-  async function create() {
-    msg('');
+  async function hostGame() {
+    msg('⏳');
+    const id = Net.newId();
+    const name = ($('gname').value || '').trim().slice(0, 24) || myName() + ' · ' + fmtT(Date.now());
+    const pw = $('gpw').value || '';
     try {
-      let code;
-      for (let i = 0; i < 5; i++) { code = Net.newCode(); if (!(await Net.req(code, 'meta'))) break; }
-      await Net.req(code, '', 'PUT', { meta: { host: Net.cid, at: Date.now(), round: 0 } });
-      host(code, null);
-    } catch (e) { msg('⚠️ Could not connect'); }
+      const hash = pw ? await Net.sha(id + ':' + pw) : '';
+      const size = 0;
+      await Net.req(G_(id), 'PUT', { meta: { host: Net.cid, hn: myName(), at: Date.now(), round: 0, size, name } });
+      await Net.req('lobby/' + id, 'PUT', { name, host: myName(), lock: !!pw, pw: hash, at: Date.now(), made: Date.now(), size, full: 0 });
+      LS.set('rc-mine', { id, role: 'host', name });
+      host(id, null, false);
+    } catch (e) { msg('⚠️ No connection'); }
   }
-  function host(code, saved) {
-    const N = G.net = { code, host: true, off: [], round: 0, gSeen: 0, gVal: 0, ready: {}, bAt: 0, busy: false, done: {} };
+  function listAgain(N) {
+    // host back before anyone joined: refresh listing heartbeat
+    Net.req('lobby/' + N.id, 'PATCH', { at: Date.now() }).catch(() => {});
+  }
+  function host(id, saved, started) {
+    const N = G.net = { id, host: true, off: [], round: 0, gSeen: 0, gVal: 0, ready: {}, bAt: 0, busy: false, done: {}, lbAt: 0, svAt: 0 };
     G.mode = 'host';
-    history.replaceState(null, '', '#' + code);
-    if (saved) { G.B = Sim.load(saved.b); N.round = saved.round; N.gSeen = performance.now(); startView(G.B.seed, G.B.map, 0); refresh(); Net.req(code, 'meta/left', 'PUT', 0).catch(() => {}); }
-    else { $('lMain').hidden = true; $('lWait').hidden = false; $('bigCode').textContent = code; }
-    N.off.push(Net.listen(code, 'meta', (m) => {
+    LS.set('rc-mine', Object.assign(LS.get('rc-mine') || {}, { id, role: 'host' }));
+    if (saved) { G.B = Sim.load(saved.b); N.round = saved.round || 1; N.gSeen = performance.now(); startView(G.B.seed, G.B.map, 0); refresh(); Net.req(G_(id, 'meta/left'), 'PUT', 0).catch(() => {}); }
+    else if (started) { /* filled but no save yet: wait for meta listener to start the round */ }
+    else { pane('lWait'); $('waitSide').textContent = '🔵 You are Blue'; $('waitTxt').textContent = '⏳ Waiting for 🔴…'; }
+    N.off.push(Net.listen(G_(id, 'meta'), (m) => {
       if (G.net !== N || !m) return;
       N.meta = m;
       if (m.guest && !N.round) newRound();
     }));
-    N.off.push(Net.listen(code, 'g', (v) => {
+    N.off.push(Net.listen(G_(id, 'g'), (v) => {
       if (G.net !== N || v == null) return;
       if (v === 0) N.gSeen = -1e9; else if (v !== N.gVal) { N.gVal = v; N.gSeen = performance.now(); }
     }));
-    N.off.push(Net.listen(code, 'o', (os) => {
+    N.off.push(Net.listen(G_(id, 'o'), (os) => {
       if (G.net !== N || !os) return;
-      for (const id of Object.keys(os).sort()) {
-        if (N.done[id]) continue; N.done[id] = 1;
-        const o = os[id];
-        Net.req(code, 'o/' + id, 'DELETE').catch(() => {});
+      for (const k of Object.keys(os).sort()) {
+        if (N.done[k]) continue; N.done[k] = 1;
+        const o = os[k];
+        Net.req(G_(id, 'o/' + k), 'DELETE').catch(() => {});
         if (!G.B || o.r !== N.round) continue;
         if (o.a === 'pause') G.B.paused = !!o.v;
         else if (o.a === 'again') again(1);
@@ -321,14 +398,21 @@
       }
     }));
     N.iv = setInterval(() => {
-      if (!G.B) return;
+      const now = Date.now();
+      if (!G.B) { if (now - N.lbAt > 15000) { N.lbAt = now; listAgain(N); } return; }
       const away = performance.now() - N.gSeen > 12000;
       if (away && !N.away) { N.away = true; N.wasPaused = G.B.paused; G.B.paused = true; }
       if (!away && N.away) { N.away = false; G.B.paused = !!N.wasPaused; }
-      N.gone = away ? '📵 🔴 disconnected. They can rejoin with ' + code : '';
+      N.gone = away ? '📵 🔴 disconnected. They can rejoin from 🌐' : '';
       if (away && G.B.over) $('eWhy').textContent = '📵 🔴 left';
-      try { localStorage.setItem('rc-save', JSON.stringify({ code, round: N.round, at: Date.now(), b: Sim.save(G.B) })); } catch (e) {}
-    }, 3000);
+      if (now - N.svAt > 4000) { N.svAt = now; saveHost(false); }
+    }, 1000);
+  }
+  function saveHost(keep) {
+    const N = G.net; if (!N || !N.host || !G.B) return;
+    const sv = { round: N.round, at: Date.now(), b: Sim.save(G.B) };
+    LS.set('rc-hsave', Object.assign({ id: N.id }, sv));
+    Net.req(G_(N.id, 'save'), 'PUT', sv, keep).catch(() => {});
   }
   function newRound() {
     const N = G.net;
@@ -336,7 +420,9 @@
     if (!N.gSeen) N.gSeen = performance.now();
     G.B = Sim.create(DL.randomSeed(), [0, 0]);
     startView(G.B.seed, G.B.map, 0); refresh();
-    Net.req(N.code, 'meta', 'PATCH', { round: N.round, seed: G.B.seed }).catch(() => {});
+    Net.req(G_(N.id, 'meta'), 'PATCH', { round: N.round, seed: G.B.seed }).catch(() => {});
+    Net.req('lobby/' + N.id, 'DELETE').catch(() => {});
+    saveHost(false);
   }
   function again(t) {
     const N = G.net;
@@ -351,40 +437,41 @@
     if (N.busy) return;
     const s = Sim.snapshot(G.B, 1); s.r = N.round; if (N.ready[0]) s.ag = 1;
     const str = JSON.stringify(s);
-    // heartbeat even when nothing changes
     if (str === N.sLast && now - N.sAt < 2000) return;
     const body = { s: str, h: Date.now() };
     if (now - N.bAt > 1000) { N.bAt = now; const b = JSON.stringify(Sim.brains(G.B, 1)); if (b !== N.bLast) { N.bLast = b; body.b = b; } }
     N.sLast = str; N.sAt = now; N.busy = true;
-    Net.req(N.code, 'live', 'PATCH', body).catch(() => { N.bLast = ''; }).finally(() => { N.busy = false; });
+    Net.req(G_(N.id, 'live'), 'PATCH', body).catch(() => { N.bLast = ''; }).finally(() => { N.busy = false; });
   }
-  async function join(code) {
-    code = (code || '').toUpperCase().replace(/[^A-Z]/g, '');
-    if (code.length !== 4) return msg('Enter the 4-letter code');
-    msg('…');
+  async function joinGame(id, pw) {
+    msg('⏳');
     try {
-      const m = await Net.req(code, 'meta');
-      if (!m) return msg('❓ Room ' + code + ' not found');
-      if (m.host === Net.cid) {
-        let sv = null; try { sv = JSON.parse(localStorage.getItem('rc-save')); } catch (e) {}
-        if (sv && sv.code === code && !m.left) { msg(''); return host(code, sv); }
-        if (!m.guest && !m.left) { msg(''); return host(code, null); }
-        return msg('That room has ended. Create a new one.');
-      }
-      if (m.guest && m.guest !== Net.cid) return msg('🚫 Room is full');
-      if (m.left) return msg('🚪 The host left that room');
+      const mine = LS.get('rc-mine');
+      const m = await Net.req(G_(id, 'meta'));
+      if (!m) { Net.req('lobby/' + id, 'DELETE').catch(() => {}); msg('🚪 Game is gone'); return openPublic(); }
+      if (m.host === Net.cid) return resumeOnline();
+      if (m.left) return msg('🚪 The host left');
+      if (m.guest && m.guest !== Net.cid) return msg('🚫 Game is full');
       if (!m.guest) {
-        await Net.req(code, 'meta/guest', 'PUT', Net.cid);
-        if ((await Net.req(code, 'meta/guest')) !== Net.cid) return msg('🚫 Room is full');
+        const lb = await Net.req('lobby/' + id);
+        if (lb && lb.lock) {
+          const h = await Net.sha(id + ':' + (pw || ''));
+          if (h !== lb.pw) { msg('🔒 ✕'); $('jpw').classList.add('bad'); return; }
+        }
+        await Net.req(G_(id, 'meta/guest'), 'PUT', Net.cid);
+        if ((await Net.req(G_(id, 'meta/guest'))) !== Net.cid) return msg('🚫 Game is full');
+        Net.req('lobby/' + id, 'PATCH', { full: 1 }).catch(() => {});
       }
-      msg('Joining…'); guest(code);
-    } catch (e) { msg('⚠️ Could not connect'); }
+      LS.set('rc-mine', { id, role: 'guest', name: m.name || '' });
+      guest(id);
+    } catch (e) { msg('⚠️ No connection'); }
   }
-  function guest(code) {
-    const N = G.net = { code, host: false, off: [], round: 0, seen: performance.now(), live: {} };
+  function guest(id) {
+    const N = G.net = { id, host: false, off: [], round: 0, seen: performance.now(), live: {} };
     G.mode = 'guest'; G.B = null;
-    history.replaceState(null, '', '#' + code);
-    const beat = () => Net.req(code, 'g', 'PUT', Date.now()).catch(() => {});
+    stopList();
+    pane('lWait'); $('waitSide').textContent = '🔴 You are Red'; $('waitTxt').textContent = '⏳ Waiting for 🔵…';
+    const beat = () => Net.req(G_(id, 'g'), 'PUT', Date.now()).catch(() => {});
     beat();
     const sync = () => {
       const L = N.live, m = N.meta;
@@ -395,35 +482,65 @@
       if (L.b && L.b !== N.bRaw || !G.S.brain && L.b) { N.bRaw = L.b; G.S.brain = JSON.parse(L.b); }
       if (L.s !== N.sRaw || !G.S.snap) { N.sRaw = L.s; apply(s); if (s.ag && !$('bAgain').disabled) $('bAgain').textContent = '🔁 Rematch (🔵 ready)'; }
     };
-    N.off.push(Net.listen(code, 'meta', (m) => { if (G.net !== N) return; N.meta = m; N.left = !m || m.left; sync(); check(); }));
-    N.off.push(Net.listen(code, 'live', (L) => { if (G.net !== N || !L) return; if (L.h !== N.h) { N.h = L.h; N.seen = performance.now(); } N.live = L; sync(); }));
+    N.off.push(Net.listen(G_(id, 'meta'), (m) => { if (G.net !== N) return; N.meta = m; N.left = !m || m.left; sync(); check(); }));
+    N.off.push(Net.listen(G_(id, 'live'), (L) => { if (G.net !== N || !L) return; if (L.h !== N.h) { N.h = L.h; N.seen = performance.now(); } N.live = L; sync(); }));
     const check = () => {
       const quiet = performance.now() - N.seen;
       N.gone = N.left ? '🚪 Host left the game' : quiet > 20000 ? '🚪 Host seems to have left' : quiet > 7000 ? '📵 Waiting for host…' : '';
       if (G.S && G.S.snap) { hud(); if (G.S.snap.end && N.gone) $('eWhy').textContent = N.gone; }
-      else if (N.gone) msg(N.gone);
+      else if (N.gone) $('waitTxt').textContent = N.gone;
     };
     let c = 0;
     N.iv = setInterval(() => { if (c++ % 3 === 0) beat(); check(); }, 1000);
   }
+
+  // resume an online game remembered on this device (no codes)
+  async function resumeOnline() {
+    const mine = LS.get('rc-mine'); if (!mine) return pane('lMain');
+    msg('⏳');
+    try {
+      const m = await Net.req(G_(mine.id, 'meta'));
+      if (!m || m.left) { LS.del('rc-mine'); msg('🚪 Game is gone'); refreshContinue(); if (!$('lPublic').hidden) return; return; }
+      if (mine.role === 'host' && m.host === Net.cid) {
+        if (!m.guest) { host(mine.id, null, false); listAgain(G.net); return; }
+        let sv = await Net.req(G_(mine.id, 'save')).catch(() => null);
+        const loc = LS.get('rc-hsave');
+        if (loc && loc.id === mine.id && (!sv || loc.at > sv.at)) sv = loc;
+        if (sv && sv.b && sv.round === m.round) return host(mine.id, sv, true);
+        // no save: restart this round from its seed
+        host(mine.id, null, true);
+        const N = G.net; N.round = m.round || 1;
+        G.B = Sim.create(m.seed || DL.randomSeed(), [0, 0]);
+        startView(G.B.seed, G.B.map, 0); refresh();
+        return;
+      }
+      if (m.guest === Net.cid) { LS.set('rc-mine', { id: mine.id, role: 'guest', name: m.name || '' }); return guest(mine.id); }
+      LS.del('rc-mine'); refreshContinue(); msg('🚪 Game is gone');
+    } catch (e) { msg('⚠️ No connection'); }
+  }
+
   addEventListener('pagehide', () => {
     const N = G.net; if (!N) return;
-    if (N.host && G.B) { try { localStorage.setItem('rc-save', JSON.stringify({ code: N.code, round: N.round, at: Date.now(), b: Sim.save(G.B) })); } catch (e) {} }
-    else if (!N.host) Net.req(N.code, 'g', 'PUT', 0, true).catch(() => {});
+    if (N.host && G.B) saveHost(true);
   });
+  setInterval(() => { saveSolo(); }, 3000);
+  addEventListener('visibilitychange', () => { if (document.hidden) saveSolo(); });
 
-  $('bCreate').onclick = create;
-  $('bJoin').onclick = () => join($('code').value);
-  $('code').onkeydown = (e) => { if (e.key === 'Enter') join($('code').value); };
-  $('bPractice').onclick = solo;
+  $('bPractice').onclick = () => solo();
+  $('bContSolo').onclick = () => { const sv = LS.get('rc-solo'); if (sv && sv.b) solo(sv); };
+  $('bContOn').onclick = resumeOnline;
+  $('bPublic').onclick = openPublic;
+  $('bHost').onclick = () => { pane('lHost'); $('gname').value = myName() + ' · ' + fmtT(Date.now()); $('gpw').value = ''; };
+  $('bHostGo').onclick = hostGame;
+  $('bPwGo').onclick = () => joinGame(pwTarget, $('jpw').value);
+  $('jpw').onkeydown = (e) => { if (e.key === 'Enter') joinGame(pwTarget, $('jpw').value); };
+  $('bBack1').onclick = () => pane('lMain');
+  $('bBack2').onclick = openPublic;
+  $('bBack3').onclick = openPublic;
   $('bCancel').onclick = home;
   $('bHome').onclick = home;
-  $('bShare').onclick = async () => {
-    const u = link(G.net.code);
-    try { if (navigator.share) await navigator.share({ title: 'River Command', url: u }); else { await navigator.clipboard.writeText(u); $('bShare').textContent = '✅ Copied'; setTimeout(() => $('bShare').textContent = '🔗 Share link', 1500); } } catch (e) {}
-  };
   $('bAgain').onclick = () => {
-    if (G.mode === 'solo') return solo();
+    if (G.mode === 'solo') { LS.del('rc-solo'); return solo(); }
     $('bAgain').disabled = true; $('bAgain').textContent = '⏳ Waiting…';
     if (G.mode === 'host') again(0); else send({ a: 'again' });
   };
@@ -431,7 +548,18 @@
   $('bFit').onclick = fit;
   $('bSpeed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : 1; $('bSpeed').textContent = G.speed + '×'; };
   $('bQuit').onclick = () => { if (G.mode === 'solo' || confirm('Leave this game?')) home(); };
-  const fromHash = () => { const h = location.hash.slice(1); if (/^[A-Za-z]{4}$/.test(h) && !G.net) { $('code').value = h.toUpperCase(); join(h); } };
-  addEventListener('hashchange', fromHash);
-  fromHash();
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+
+  // on load: a guest who reloaded goes straight back into the game; a host sees ▶️ Continue
+  (async function boot() {
+    pane('lMain');
+    const mine = LS.get('rc-mine');
+    if (mine && mine.role === 'guest') resumeOnline();
+    else if (mine && mine.role === 'host') {
+      // came back by reload while in the game? resume directly
+      let flag = null; try { flag = sessionStorage.getItem('rc-in'); } catch (e) {}
+      if (flag === mine.id) resumeOnline();
+    }
+  })();
+  setInterval(() => { const N = G.net; try { if (N && N.host) sessionStorage.setItem('rc-in', N.id); else if (!N && G.mode !== 'solo') sessionStorage.removeItem('rc-in'); } catch (e) {} }, 2000);
 })();
