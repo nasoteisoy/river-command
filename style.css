@@ -65,7 +65,7 @@ h1{margin:0 0 6px;font-size:30px}
 .bar.win i{background:#15803d}
 .bar span{position:relative;white-space:nowrap}
 .lbl{font-size:12px;color:#94a3b8;text-transform:uppercase;letter-spacing:1px}
-#eScore{font-size:28px;font-weight:800}
+#eScore{display:block;font-size:28px;font-weight:800}
 @media (max-width:640px){
   #tools{top:calc(66px + env(safe-area-inset-top))}
   #feed{top:calc(66px + env(safe-area-inset-top))}
