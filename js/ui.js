@@ -1,0 +1,437 @@
+(function () {
+  const DL = window.DL, { Sim, Render: R, Net, clamp } = DL;
+  const $ = (id) => document.getElementById(id);
+  const cv = $('cv'), ctx = cv.getContext('2d'), mini = $('mini'), mctx = mini.getContext('2d');
+  const NAME = { take: 'Take', hold: 'Hold', screen: 'Watch', reserve: 'Reserve', assault: 'Assault', suppress: 'Suppress', flank: 'Flank', block: 'Block', idle: 'Idle' };
+  const SNAME = { bridge: 'Bridge', hill: 'Hill', village: 'Village', cross: 'Crossroads' };
+  const RNAME = ['Order', 'In place', 'Contact', 'Pinned', 'Help!', "Can't", 'Losses', 'Falling back', 'Bridge taken'];
+  const V = { cam: { x: 1800, y: 1100, z: 0.3 }, w: 1, h: 1, dpr: 1, rot: 0, team: 0 };
+  const G = window.RC = { mode: null, B: null, S: null, V, speed: 1, net: null, warp: 1 };
+
+  // ---------- view ----------
+  function fitZ() { return V.rot ? Math.min(V.w / 2200, (V.h - 170) / 3600) : Math.min(V.w / 3600, V.h / 2200); }
+  function fit() { V.cam.z = fitZ(); V.cam.x = 1800; V.cam.y = 1100; }
+  function resize() {
+    const old = V.rot, first = V.w === 1;
+    V.w = innerWidth; V.h = innerHeight; V.dpr = Math.min(2, devicePixelRatio || 1);
+    cv.width = V.w * V.dpr; cv.height = V.h * V.dpr;
+    V.rot = V.h > V.w * 1.1 ? (V.team ? 2 : 1) : 0;
+    if (first || old !== V.rot) fit();
+  }
+  addEventListener('resize', resize);
+  function zoomAt(f, sx, sy) {
+    const a = R.toWorld(V, sx, sy);
+    V.cam.z = clamp(V.cam.z * f, fitZ() * 0.8, 2.5);
+    const b = R.toWorld(V, sx, sy);
+    V.cam.x += a[0] - b[0]; V.cam.y += a[1] - b[1]; clampCam();
+  }
+  function clampCam() { V.cam.x = clamp(V.cam.x, 0, 3600); V.cam.y = clamp(V.cam.y, 0, 2200); }
+  function pan(dx, dy) { const d = R.toWorldD(V, dx, dy); V.cam.x -= d[0]; V.cam.y -= d[1]; clampCam(); }
+
+  const ptrs = new Map(); let moved = 0, pinch = 0;
+  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); if (ptrs.size === 1) moved = 0; else { moved = 99; pinch = 0; } });
+  cv.addEventListener('pointermove', (e) => {
+    const p = ptrs.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p[0], dy = e.clientY - p[1];
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    if (ptrs.size === 1) { moved += Math.abs(dx) + Math.abs(dy); if (moved > 8) pan(dx, dy); }
+    else {
+      const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) zoomAt(d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      pinch = d; pan(dx / 2, dy / 2);
+    }
+  });
+  cv.addEventListener('pointerup', (e) => { if (ptrs.has(e.pointerId) && ptrs.size === 1 && moved <= 8) tap(e.clientX, e.clientY); ptrs.delete(e.pointerId); pinch = 0; });
+  cv.addEventListener('pointercancel', (e) => { ptrs.delete(e.pointerId); pinch = 0; });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY); }, { passive: false });
+  const miniGo = (e) => { const r = mini.getBoundingClientRect(); V.cam.x = (e.clientX - r.left) / r.width * 3600; V.cam.y = (e.clientY - r.top) / r.height * 2200; clampCam(); };
+  mini.addEventListener('pointerdown', (e) => { mini.setPointerCapture(e.pointerId); miniGo(e); });
+  mini.addEventListener('pointermove', (e) => { if (e.buttons) miniGo(e); });
+
+  function tap(x, y) {
+    const S = G.S; if (!S || !S.snap || S.snap.end) return;
+    const d = (wx, wy) => { const p = R.toScreen(V, wx, wy); return Math.hypot(p[0] - x, p[1] - y); };
+    let spot = -1, bd = 30;
+    for (const s of V.map.spots) { const k = d(s.x, s.y) - (s.kind === 'bridge' ? 6 : 0); if (k < bd) { bd = k; spot = s.id; } }
+    let pl = -1, pd = 22;
+    for (const p of S.snap.pl) { if (!alive(p[0])) continue; const k = d(p[1], p[2]); if (k < pd) { pd = k; pl = p[0]; } }
+    if (pl < 0 && spot < 0) for (const s of Object.values(S.sq)) if (s.team === V.team) { const k = d(s.x, s.y); if (k < 24 && (pl < 0 || k < pd)) { pd = k; pl = s.pl; } }
+    if (pl >= 0 && (spot < 0 || (pd < bd && S.sel < 0))) return select(pl);
+    if (spot >= 0) return pick(spot);
+    close();
+  }
+  const alive = (pl) => Object.values(G.S.sq).filter(s => s.pl === pl).reduce((a, s) => a + s.n, 0);
+
+  // ---------- state ----------
+  function startView(seed, map, team) {
+    V.team = team; V.map = map || DL.MapGen.generate(seed); V.terrain = R.buildTerrain(V.map);
+    G.S = { snap: null, brain: null, sq: {}, pops: [], seen: 0, sel: -1, pick: -1, hi: 0, who: -1, keys: {}, local: [] };
+    $('feed').innerHTML = ''; $('chips').innerHTML = ''; $('plts').innerHTML = '';
+    $('lobby').hidden = true; $('endS').hidden = true; $('game').hidden = false;
+    $('bSpeed').hidden = G.mode !== 'solo'; G.speed = 1; $('bSpeed').textContent = '1×';
+    $('bAgain').disabled = false; $('bAgain').textContent = '🔁 Rematch';
+    $('s0').classList.toggle('me', team === 0); $('s1').classList.toggle('me', team === 1);
+    close(); resize(); fit();
+    if (!V.rot && V.w < 1000) V.cam.z = fitZ() * 1.25;
+  }
+  function apply(snap) {
+    const S = G.S, now = performance.now(), keep = {};
+    const span = S.at ? clamp(now - S.at, 100, 500) : 0;
+    for (const a of snap.sq) {
+      const o = S.sq[a[0]];
+      const s = o || { id: a[0], team: a[0] < 9 ? 0 : 1, pl: Math.floor(a[0] / 3), x: a[1], y: a[2] };
+      s.x0 = s.x; s.y0 = s.y; s.x1 = a[1]; s.y1 = a[2]; s.t0 = now; s.span = span;
+      s.n = a[3]; s.st = a[4]; s.face = a[5] / 10; s.tgt = a[6];
+      s.role = a[7] || 0; s.tx = a[8]; s.ty = a[9]; s.pin = a[10];
+      keep[a[0]] = s;
+    }
+    S.sq = keep; S.snap = snap; S.at = now;
+    for (const e of snap.ev) {
+      if (e[0] <= S.seen) continue;
+      S.seen = e[0];
+      if (e[1] !== 0) S.pops.push({ k: e[1], x: e[2], y: e[3], at: now });
+      feed(e);
+    }
+    S.pops = S.pops.filter(p => now - p.at < 3000);
+    S.local = S.local.filter(l => now - l.at < 1500 && !snap.pe.some(p => p[1] === l.s));
+    hud();
+  }
+  function feed(e) {
+    const el = document.createElement('div'); el.className = 'fi';
+    el.innerHTML = (e[4] >= 0 ? '<b style="background:' + R.TEAM[V.team] + '">' + R.PL[e[4] % 3] + '</b>' : '') + R.REP[e[1]] + ' ' + RNAME[e[1]];
+    el.onclick = () => { V.cam.x = e[2]; V.cam.y = e[3]; V.cam.z = Math.max(V.cam.z, 0.6); };
+    const f = $('feed'); f.prepend(el);
+    while (f.children.length > 4) f.lastChild.remove();
+    setTimeout(() => el.remove(), 12000);
+  }
+
+  // ---------- orders ----------
+  function send(o) {
+    if (G.mode === 'guest') { Net.req(G.net.code, 'o', 'POST', Object.assign({ r: G.net.round }, o)).catch(() => {}); }
+    else if (o.a === 'pause') G.B.paused = !!o.v;
+    else Sim.order(G.B, 0, o);
+    if (o.a === 'add') G.S.local.push({ s: o.s, k: o.k, at: performance.now() });
+    if (G.B) refresh();
+  }
+  function refresh() { G.S.brain = Sim.brains(G.B, 0); apply(Sim.snapshot(G.B, 0)); }
+
+  // ---------- HUD ----------
+  const K = Sim.KINDS;
+  const taskTxt = (s, k, h) => R.ICON[k] + ' ' + R.spotName(V.map, s) + (h ? ' ⭐' : '');
+  function setHTML(id, html) { if (G.S.keys[id] !== html) { G.S.keys[id] = html; $(id).innerHTML = html; return true; } return false; }
+  function hud() {
+    const S = G.S, n = S.snap;
+    for (const t of [0, 1]) { const el = $('s' + t); el.lastChild.textContent = n.sc[t]; el.firstChild.style.width = Math.min(100, n.sc[t] / Sim.P.goal * 100) + '%'; }
+    const left = Math.max(0, Math.ceil(Sim.P.time - n.t));
+    $('clock').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+    setHTML('zones', n.z.map((z, i) => '<span style="background:' + (z[1] ? '#ca8a04' : z[0] < 0 ? '#64748b' : R.TEAM[z[0]]) + '">' + (i + 1) + '</span>').join(''));
+    $('bPause').textContent = n.pa ? '▶️' : '⏸️';
+
+    let ch = n.tk.map((t, i) => '<div class="chip" data-s="' + t[0] + '" data-i="' + i + '">' + taskTxt(t[0], K[t[1]], t[2]) + '<button data-del="' + t[0] + '">✕</button></div>').join('');
+    ch += n.ov.map(t => '<div class="chip" data-s="' + t[1] + '"><b>' + R.PL[t[0] % 3] + '</b>&nbsp;' + taskTxt(t[1], K[t[2]], t[3]) + '<button data-del="' + t[1] + '" data-p="' + t[0] + '">✕</button></div>').join('');
+    ch += n.pe.map(t => '<div class="chip pend">📻 ' + taskTxt(t[1], K[t[2]], t[3]) + '</div>').join('');
+    ch += S.local.map(t => '<div class="chip pend">📻 ' + taskTxt(t.s, t.k, 0) + '</div>').join('');
+    if (!ch) ch = '<div class="hint pulse">👆 Tap a 🌉 to give orders</div>';
+    if (!drag) setHTML('chips', ch);
+
+    setHTML('plts', '<button data-pl="co" class="' + (S.sel === 'co' ? 'on' : '') + '">🧠<span class="hp"><i style="width:' + Math.round(n.al[V.team] / 72 * 100) + '%"></i></span></button>' +
+      n.pl.map(p => {
+        const a = alive(p[0]), b = S.brain && S.brain.pl.find(q => q.id === p[0]);
+        const ic = !a ? '💀' : b && b.tk[0] ? R.ICON[b.tk[0][1]] : '💤';
+        return '<button data-pl="' + p[0] + '" class="' + (S.sel === p[0] ? 'on' : '') + '"><span><b>' + R.PL[p[0] % 3] + '</b> ' + ic + '</span><span class="hp"><i style="width:' + Math.round(a / 24 * 100) + '%"></i></span></button>';
+      }).join(''));
+    if (S.pick < 0 && S.sel !== -1) info();
+
+    let ban = '';
+    const N = G.net;
+    if (N && N.gone) ban = N.gone;
+    else if (n.pa) ban = '⏸️ Paused';
+    $('banner').hidden = !ban || !!n.end; $('banner').textContent = ban;
+    if (n.end && $('endS').hidden) showEnd();
+  }
+  $('plts').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; const v = b.dataset.pl === 'co' ? 'co' : +b.dataset.pl; if (G.S.sel === v) close(); else select(v); };
+
+  // chips: tap to look, drag sideways to reorder, drag up to remove
+  let drag = null;
+  $('chips').addEventListener('pointerdown', (e) => {
+    const c = e.target.closest('.chip'); if (!c || e.target.closest('button') || c.dataset.s == null) return;
+    drag = { c, x: e.clientX, y: e.clientY, on: false }; c.setPointerCapture(e.pointerId);
+  });
+  $('chips').addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.hypot(dx, dy) > 10 && drag.c.dataset.i != null) { drag.on = true; drag.c.classList.add('drag'); }
+    if (drag.on) drag.c.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+  });
+  $('chips').addEventListener('pointerup', (e) => {
+    if (!drag) return;
+    const { c, on, y } = drag; drag = null;
+    const s = +c.dataset.s;
+    c.style.transform = ''; c.classList.remove('drag');
+    if (!on) { const sp = V.map.spots[s]; V.cam.x = sp.x; V.cam.y = sp.y; return; }
+    G.S.keys.chips = '';
+    if (y - e.clientY > 60) return send({ a: 'del', s });
+    let i = 0;
+    for (const o of $('chips').querySelectorAll('.chip[data-i]')) { if (o === c) continue; const r = o.getBoundingClientRect(); if (e.clientX > r.left + r.width / 2) i++; }
+    send({ a: 'move', s, i });
+  });
+  $('chips').addEventListener('pointercancel', () => { drag = null; G.S.keys.chips = ''; });
+  $('chips').addEventListener('click', (e) => { const b = e.target.closest('button[data-del]'); if (b) send({ a: 'del', s: +b.dataset.del, p: b.dataset.p == null ? -1 : +b.dataset.p }); });
+
+  // ---------- sheet ----------
+  function sheet(html) { $('sheet').hidden = false; document.body.classList.add('sheetopen'); setHTML('sheet', html); }
+  function close() { const S = G.S; S.sel = -1; S.pick = -1; $('sheet').hidden = true; document.body.classList.remove('sheetopen'); if (S.snap) hud(); }
+  function select(pl) { G.S.sel = pl; G.S.pick = -1; hud(); }
+  function pick(i) {
+    const S = G.S;
+    S.who = typeof S.sel === 'number' && S.sel >= 0 ? S.sel : -1;
+    const ex = S.snap.tk.find(t => t[0] === i);
+    S.hi = ex ? ex[2] : 0; S.pick = i; S.sel = -1; picker(); hud();
+  }
+  function picker() {
+    const S = G.S, sp = V.map.spots[S.pick];
+    const ex = S.snap.tk.find(t => t[0] === S.pick);
+    sheet('<div class="sh">' + R.SPOT[sp.kind] + ' ' + SNAME[sp.kind] + (sp.kind === 'bridge' ? ' ' + (sp.id + 1) : '') +
+      '<button data-hi="1" class="' + (S.hi ? 'on' : '') + '" style="margin-left:auto;min-height:34px;padding:2px 10px;font-size:15px">' + (S.hi ? '⭐ High' : '☆ Normal') + '</button>' +
+      '<button class="x" data-x="1" style="margin-left:0">✕</button></div>' +
+      '<div class="opts">' + K.map(k => '<button data-k="' + k + '" class="' + (ex && K[ex[1]] === k ? 'on' : '') + '"><span>' + R.ICON[k] + '</span>' + NAME[k] + '</button>').join('') + '</div>' +
+      '<div class="opts small"><button data-w="-1" class="' + (S.who < 0 ? 'on' : '') + '">🧠 Auto</button>' +
+      S.snap.pl.filter(p => alive(p[0])).map(p => '<button data-w="' + p[0] + '" class="' + (S.who === p[0] ? 'on' : '') + '"><b>' + R.PL[p[0] % 3] + '</b></button>').join('') + '</div>');
+  }
+  function bars(top) {
+    if (!top || !top.length) return '<div class="muted">💤 No orders yet</div>';
+    top = top.map(o => { const m = []; for (const g of o[1]) { const e = m.find(q => q[2] === g[2] && (q[1] === g[1] || g[2] === 'reserve')); if (e) e[0] += g[0]; else m.push(g.slice()); } return [o[0], m]; });
+    return '<div class="lbl">Options scored</div>' + top.map((o, i) => '<div class="bar ' + (i ? '' : 'win') + '" title="' + o[1].map(g => g[0] + ' ' + NAME[g[2]]).join(', ') + '"><i style="width:' + clamp(o[0], 0, 100) + '%"></i><span>' +
+      o[1].map(g => g[0] + R.ICON[g[2]] + (g[1] >= 0 && g[2] !== 'reserve' && (G.S.sel === 'co' || new Set(o[1].filter(q => q[1] >= 0).map(q => q[1])).size > 1) ? R.spotName(V.map, g[1]) : '')).join(' · ') +
+      '</span><span>' + (o[0] / 100).toFixed(2) + '</span></div>').join('');
+  }
+  function info() {
+    const S = G.S, br = S.brain || { co: [], pl: [] };
+    const x = '<button class="x" data-x="1">✕</button>';
+    if (S.sel === 'co') return sheet('<div class="sh">🧠 Company plan' + x + '</div>' + bars(br.co));
+    const b = br.pl.find(q => q.id === S.sel) || { tk: [], top: [] };
+    const ov = S.snap.ov.find(t => t[0] === S.sel);
+    const roles = {};
+    for (const s of Object.values(S.sq)) if (s.pl === S.sel) { const r = Sim.ROLES[s.role]; roles[r] = (roles[r] || 0) + 1; }
+    sheet('<div class="sh">Platoon ' + R.PL[S.sel % 3] + ' <span style="font-weight:400;font-size:15px">🪖' + alive(S.sel) + '</span>' + x + '</div>' +
+      '<div>📜 ' + (b.tk.length ? b.tk.map(t => taskTxt(t[0], t[1], t[2]) + ' ' + NAME[t[1]]).join(' + ') : '💤 Idle') + (ov ? ' 🔒' : '') + '</div>' +
+      '<div style="font-size:14px">' + Object.keys(roles).map(r => roles[r] + '× ' + R.ICON[r] + ' ' + NAME[r]).join(' · ') + '</div>' +
+      bars(b.top) +
+      '<div class="opts small"><button data-look="1">🔍</button>' + (ov ? '<button data-free="1">🧠 Auto</button>' : '') + '<span class="muted" style="flex:3;align-self:center;font-size:13px">👆 Tap a spot to send ' + R.PL[S.sel % 3] + ' there</span></div>');
+  }
+  $('sheet').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const d = b.dataset, S = G.S;
+    if (d.x) close();
+    else if (d.hi) { S.hi = S.hi ? 0 : 1; picker(); }
+    else if (d.w != null) { S.who = +d.w; picker(); }
+    else if (d.k) { const o = { a: 'add', s: S.pick, k: d.k, h: S.hi, p: S.who }; close(); send(o); }
+    else if (d.look) { const p = S.snap.pl.find(q => q[0] === S.sel); V.cam.x = p[1]; V.cam.y = p[2]; V.cam.z = 0.7; }
+    else if (d.free) send({ a: 'del', s: 0, p: S.sel });
+  };
+
+  function showEnd() {
+    const n = G.S.snap, w = n.end[0];
+    $('endS').hidden = false;
+    close();
+    $('eIcon').textContent = w < 0 ? '🤝' : w === V.team ? '🏆' : '💀';
+    $('eTitle').textContent = w < 0 ? 'Draw' : w === V.team ? 'You win!' : (G.mode === 'solo' ? 'AI wins' : (w ? 'Red' : 'Blue') + ' wins');
+    $('eScore').innerHTML = '<span style="color:#60a5fa">🔵 ' + n.sc[0] + '</span> – <span style="color:#f87171">' + n.sc[1] + ' 🔴</span>';
+    $('eWhy').textContent = ({ goal: 'Reached ' + Sim.P.goal + ' points', time: 'Time up', wipe: 'Army wiped out' }[n.end[1]] || '') + ' · 🪖 ' + n.al[0] + ' vs ' + n.al[1];
+    $('endS').hidden = false;
+  }
+
+  // ---------- loop ----------
+  let last = performance.now(), acc = 0, pub = 0;
+  function tick() {
+    const now = performance.now(), dt = Math.min(1, (now - last) / 1000); last = now;
+    const B = G.B;
+    if (!B || G.mode === 'guest') return;
+    acc += dt * G.speed * G.warp;
+    let k = 0;
+    while (acc >= 0.1 && k++ < 400) { Sim.step(B, 0.1); acc -= 0.1; }
+    if (now - pub >= 200) { pub = now; refresh(); if (G.net) publish(now); }
+  }
+  setInterval(tick, 50);
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const S = G.S;
+    if (!S || !S.snap) return;
+    for (const s of Object.values(S.sq)) { const f = s.span ? Math.min(1, (now - s.t0) / s.span) : 1; s.x = s.x0 + (s.x1 - s.x0) * f; s.y = s.y0 + (s.y1 - s.y0) * f; }
+    R.draw(ctx, V, S, now);
+    R.minimap(mctx, V, S, 150, 92);
+  }
+  requestAnimationFrame(frame);
+
+  // ---------- solo ----------
+  function solo() {
+    leaveNet(); G.mode = 'solo';
+    G.B = Sim.create(DL.randomSeed(), [0, 1]);
+    startView(G.B.seed, G.B.map, 0); refresh();
+  }
+
+  // ---------- online ----------
+  const msg = (t) => { $('lMsg').textContent = t; };
+  const link = (c) => location.origin + location.pathname + '#' + c;
+  function leaveNet() {
+    const N = G.net; if (!N) return;
+    G.net = null; N.off.forEach(f => f()); clearInterval(N.iv);
+    if (N.host) { Net.req(N.code, 'meta/left', 'PUT', 1, true).catch(() => {}); try { localStorage.removeItem('rc-save'); } catch (e) {} }
+    else Net.req(N.code, 'g', 'PUT', 0, true).catch(() => {});
+  }
+  function home() {
+    leaveNet(); G.mode = null; G.B = null; G.S = null;
+    $('game').hidden = true; $('endS').hidden = true; $('lobby').hidden = false; $('lMain').hidden = false; $('lWait').hidden = true;
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  async function create() {
+    msg('');
+    try {
+      let code;
+      for (let i = 0; i < 5; i++) { code = Net.newCode(); if (!(await Net.req(code, 'meta'))) break; }
+      await Net.req(code, '', 'PUT', { meta: { host: Net.cid, at: Date.now(), round: 0 } });
+      host(code, null);
+    } catch (e) { msg('⚠️ Could not connect'); }
+  }
+  function host(code, saved) {
+    const N = G.net = { code, host: true, off: [], round: 0, gSeen: 0, gVal: 0, ready: {}, bAt: 0, busy: false, done: {} };
+    G.mode = 'host';
+    history.replaceState(null, '', '#' + code);
+    if (saved) { G.B = Sim.load(saved.b); N.round = saved.round; N.gSeen = performance.now(); startView(G.B.seed, G.B.map, 0); refresh(); Net.req(code, 'meta/left', 'PUT', 0).catch(() => {}); }
+    else { $('lMain').hidden = true; $('lWait').hidden = false; $('bigCode').textContent = code; }
+    N.off.push(Net.listen(code, 'meta', (m) => {
+      if (G.net !== N || !m) return;
+      N.meta = m;
+      if (m.guest && !N.round) newRound();
+    }));
+    N.off.push(Net.listen(code, 'g', (v) => {
+      if (G.net !== N || v == null) return;
+      if (v === 0) N.gSeen = -1e9; else if (v !== N.gVal) { N.gVal = v; N.gSeen = performance.now(); }
+    }));
+    N.off.push(Net.listen(code, 'o', (os) => {
+      if (G.net !== N || !os) return;
+      for (const id of Object.keys(os).sort()) {
+        if (N.done[id]) continue; N.done[id] = 1;
+        const o = os[id];
+        Net.req(code, 'o/' + id, 'DELETE').catch(() => {});
+        if (!G.B || o.r !== N.round) continue;
+        if (o.a === 'pause') G.B.paused = !!o.v;
+        else if (o.a === 'again') again(1);
+        else Sim.order(G.B, 1, o);
+      }
+    }));
+    N.iv = setInterval(() => {
+      if (!G.B) return;
+      const away = performance.now() - N.gSeen > 12000;
+      if (away && !N.away) { N.away = true; N.wasPaused = G.B.paused; G.B.paused = true; }
+      if (!away && N.away) { N.away = false; G.B.paused = !!N.wasPaused; }
+      N.gone = away ? '📵 🔴 disconnected. They can rejoin with ' + code : '';
+      if (away && G.B.over) $('eWhy').textContent = '📵 🔴 left';
+      try { localStorage.setItem('rc-save', JSON.stringify({ code, round: N.round, at: Date.now(), b: Sim.save(G.B) })); } catch (e) {}
+    }, 3000);
+  }
+  function newRound() {
+    const N = G.net;
+    N.round++; N.ready = {}; N.bLast = ''; N.bAt = 0; N.sLast = '';
+    if (!N.gSeen) N.gSeen = performance.now();
+    G.B = Sim.create(DL.randomSeed(), [0, 0]);
+    startView(G.B.seed, G.B.map, 0); refresh();
+    Net.req(N.code, 'meta', 'PATCH', { round: N.round, seed: G.B.seed }).catch(() => {});
+  }
+  function again(t) {
+    const N = G.net;
+    if (!G.B.over) return;
+    N.ready[t] = 1;
+    if (N.ready[0] && N.ready[1]) return newRound();
+    if (t === 1) $('bAgain').textContent = '🔁 Rematch (🔴 ready)';
+    N.sLast = '';
+  }
+  function publish(now) {
+    const N = G.net;
+    if (N.busy) return;
+    const s = Sim.snapshot(G.B, 1); s.r = N.round; if (N.ready[0]) s.ag = 1;
+    const str = JSON.stringify(s);
+    // heartbeat even when nothing changes
+    if (str === N.sLast && now - N.sAt < 2000) return;
+    const body = { s: str, h: Date.now() };
+    if (now - N.bAt > 1000) { N.bAt = now; const b = JSON.stringify(Sim.brains(G.B, 1)); if (b !== N.bLast) { N.bLast = b; body.b = b; } }
+    N.sLast = str; N.sAt = now; N.busy = true;
+    Net.req(N.code, 'live', 'PATCH', body).catch(() => { N.bLast = ''; }).finally(() => { N.busy = false; });
+  }
+  async function join(code) {
+    code = (code || '').toUpperCase().replace(/[^A-Z]/g, '');
+    if (code.length !== 4) return msg('Enter the 4-letter code');
+    msg('…');
+    try {
+      const m = await Net.req(code, 'meta');
+      if (!m) return msg('❓ Room ' + code + ' not found');
+      if (m.host === Net.cid) {
+        let sv = null; try { sv = JSON.parse(localStorage.getItem('rc-save')); } catch (e) {}
+        if (sv && sv.code === code && !m.left) { msg(''); return host(code, sv); }
+        if (!m.guest && !m.left) { msg(''); return host(code, null); }
+        return msg('That room has ended. Create a new one.');
+      }
+      if (m.guest && m.guest !== Net.cid) return msg('🚫 Room is full');
+      if (m.left) return msg('🚪 The host left that room');
+      if (!m.guest) {
+        await Net.req(code, 'meta/guest', 'PUT', Net.cid);
+        if ((await Net.req(code, 'meta/guest')) !== Net.cid) return msg('🚫 Room is full');
+      }
+      msg('Joining…'); guest(code);
+    } catch (e) { msg('⚠️ Could not connect'); }
+  }
+  function guest(code) {
+    const N = G.net = { code, host: false, off: [], round: 0, seen: performance.now(), live: {} };
+    G.mode = 'guest'; G.B = null;
+    history.replaceState(null, '', '#' + code);
+    const beat = () => Net.req(code, 'g', 'PUT', Date.now()).catch(() => {});
+    beat();
+    const sync = () => {
+      const L = N.live, m = N.meta;
+      if (!L.s || !m) return;
+      const s = JSON.parse(L.s);
+      if (s.r !== m.round) return;
+      if (s.r !== N.round) { N.round = s.r; startView(m.seed, null, 1); msg(''); }
+      if (L.b && L.b !== N.bRaw || !G.S.brain && L.b) { N.bRaw = L.b; G.S.brain = JSON.parse(L.b); }
+      if (L.s !== N.sRaw || !G.S.snap) { N.sRaw = L.s; apply(s); if (s.ag && !$('bAgain').disabled) $('bAgain').textContent = '🔁 Rematch (🔵 ready)'; }
+    };
+    N.off.push(Net.listen(code, 'meta', (m) => { if (G.net !== N) return; N.meta = m; N.left = !m || m.left; sync(); check(); }));
+    N.off.push(Net.listen(code, 'live', (L) => { if (G.net !== N || !L) return; if (L.h !== N.h) { N.h = L.h; N.seen = performance.now(); } N.live = L; sync(); }));
+    const check = () => {
+      const quiet = performance.now() - N.seen;
+      N.gone = N.left ? '🚪 Host left the game' : quiet > 20000 ? '🚪 Host seems to have left' : quiet > 7000 ? '📵 Waiting for host…' : '';
+      if (G.S && G.S.snap) { hud(); if (G.S.snap.end && N.gone) $('eWhy').textContent = N.gone; }
+      else if (N.gone) msg(N.gone);
+    };
+    let c = 0;
+    N.iv = setInterval(() => { if (c++ % 3 === 0) beat(); check(); }, 1000);
+  }
+  addEventListener('pagehide', () => {
+    const N = G.net; if (!N) return;
+    if (N.host && G.B) { try { localStorage.setItem('rc-save', JSON.stringify({ code: N.code, round: N.round, at: Date.now(), b: Sim.save(G.B) })); } catch (e) {} }
+    else if (!N.host) Net.req(N.code, 'g', 'PUT', 0, true).catch(() => {});
+  });
+
+  $('bCreate').onclick = create;
+  $('bJoin').onclick = () => join($('code').value);
+  $('code').onkeydown = (e) => { if (e.key === 'Enter') join($('code').value); };
+  $('bPractice').onclick = solo;
+  $('bCancel').onclick = home;
+  $('bHome').onclick = home;
+  $('bShare').onclick = async () => {
+    const u = link(G.net.code);
+    try { if (navigator.share) await navigator.share({ title: 'River Command', url: u }); else { await navigator.clipboard.writeText(u); $('bShare').textContent = '✅ Copied'; setTimeout(() => $('bShare').textContent = '🔗 Share link', 1500); } } catch (e) {}
+  };
+  $('bAgain').onclick = () => {
+    if (G.mode === 'solo') return solo();
+    $('bAgain').disabled = true; $('bAgain').textContent = '⏳ Waiting…';
+    if (G.mode === 'host') again(0); else send({ a: 'again' });
+  };
+  $('bPause').onclick = () => send({ a: 'pause', v: G.S.snap.pa ? 0 : 1 });
+  $('bFit').onclick = fit;
+  $('bSpeed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : 1; $('bSpeed').textContent = G.speed + '×'; };
+  $('bQuit').onclick = () => { if (G.mode === 'solo' || confirm('Leave this game?')) home(); };
+  const fromHash = () => { const h = location.hash.slice(1); if (/^[A-Za-z]{4}$/.test(h) && !G.net) { $('code').value = h.toUpperCase(); join(h); } };
+  addEventListener('hashchange', fromHash);
+  fromHash();
+})();

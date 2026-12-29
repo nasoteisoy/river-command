@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#141b24">
+<title>River Command</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌉</text></svg>">
+<link rel="stylesheet" href="style.css?v=1">
+</head><body>
+<div id="game" hidden>
+  <canvas id="cv"></canvas>
+  <div id="top">
+    <div class="score blue" id="s0"><i></i><b>0</b></div>
+    <div id="mid"><div id="clock">12:00</div><div id="zones"></div></div>
+    <div class="score red" id="s1"><i></i><b>0</b></div>
+  </div>
+  <div id="tools">
+    <button id="bPause" title="Pause">⏸️</button>
+    <button id="bFit" title="Fit map">🗺️</button>
+    <button id="bSpeed" title="Speed" hidden>1×</button>
+    <button id="bQuit" title="Leave">🚪</button>
+  </div>
+  <div id="feed"></div>
+  <div id="banner" hidden></div>
+  <canvas id="mini" width="150" height="92"></canvas>
+  <div id="sheet" hidden></div>
+  <div id="bottom">
+    <div id="chips"></div>
+    <div id="plts"></div>
+  </div>
+</div>
+
+<div id="lobby" class="screen">
+  <div class="card">
+    <div class="logo">🔵 🌉 🔴</div>
+    <h1>River Command</h1>
+    <div id="lMain">
+      <button id="bCreate" class="big primary">👥 Create room</button>
+      <div class="row"><input id="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="bJoin" class="big">Join ➜</button></div>
+      <button id="bPractice" class="big">🤖 Practice vs AI</button>
+      <div class="how">
+        <div><span>👆🌉</span>Tap a spot</div>
+        <div><span>⚔️🛡️👁️</span>Pick a task</div>
+        <div><span>🧠</span>Officers do the rest</div>
+        <div><span>🏆</span>Hold bridges to score</div>
+      </div>
+    </div>
+    <div id="lWait" hidden>
+      <div class="muted">🔵 You are Blue</div>
+      <div id="bigCode"></div>
+      <button id="bShare" class="big primary">🔗 Share link</button>
+      <p class="pulse">⏳ Waiting for 🔴…</p>
+      <button id="bCancel">✕ Cancel</button>
+    </div>
+    <p id="lMsg" class="msg"></p>
+  </div>
+</div>
+
+<div id="endS" class="screen" hidden>
+  <div class="card">
+    <div class="logo" id="eIcon"></div>
+    <h1 id="eTitle"></h1>
+    <div id="eScore"></div>
+    <p id="eWhy" class="muted"></p>
+    <button id="bAgain" class="big primary">🔁 Rematch</button>
+    <button id="bHome" class="big">🏠 Lobby</button>
+  </div>
+</div>
+<script src="js/rng.js?v=1"></script>
+<script src="js/map.js?v=1"></script>
+<script src="js/brain.js?v=1"></script>
+<script src="js/sim.js?v=1"></script>
+<script src="js/render.js?v=1"></script>
+<script src="js/net.js?v=1"></script>
+<script src="js/ui.js?v=1"></script>
+</body></html>
