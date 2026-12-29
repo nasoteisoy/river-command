@@ -120,13 +120,20 @@
     c.fillStyle = 'rgba(239,68,68,0.18)'; c.fillRect(map.w - 160, 0, 160, map.h);
     const P = DL.Sim.P, snap = S.snap;
     const squads = Object.values(S.sq);
+    const fit = V.rot ? Math.min(V.w / map.h, (V.h - 170) / map.w) : Math.min(V.w / map.w, V.h / map.h), zr = z / fit; // zoom relative to fit-map
+    const symbols = zr < 1.7 && (snap.sz || 0) > 0;
 
     // sight areas
     c.fillStyle = 'rgba(255,255,230,0.07)';
-    for (const s of squads) if (s.team === team) { c.beginPath(); c.arc(s.x, s.y, P.sight, 0, 6.283); c.fill(); }
+    if (!symbols) for (const s of squads) if (s.team === team) { c.beginPath(); c.arc(s.x, s.y, P.sight, 0, 6.283); c.fill(); }
 
     snap.z.forEach((zz, i) => {
       const sp = map.spots[i];
+      if (i >= (snap.nb || 3)) { // key spots: small owner ring only when held or contested
+        if (zz[0] < 0 && !zz[1]) return;
+        c.beginPath(); c.arc(sp.x, sp.y, P.zone * 0.55, 0, 6.283); c.lineWidth = 4 / z;
+        c.strokeStyle = zz[1] ? '#facc15' : TEAM[zz[0]]; c.globalAlpha = 0.8; c.stroke(); c.globalAlpha = 1; return;
+      }
       c.beginPath(); c.arc(sp.x, sp.y, P.zone, 0, 6.283);
       c.fillStyle = zz[1] ? 'rgba(250,204,21,0.3)' : zz[0] < 0 ? 'rgba(255,255,255,0.15)' : zz[0] ? 'rgba(239,68,68,0.35)' : 'rgba(59,130,246,0.35)'; c.fill();
       c.lineWidth = 3 / z; c.strokeStyle = zz[1] ? '#facc15' : zz[0] < 0 ? '#fff' : TEAM[zz[0]];
@@ -160,9 +167,9 @@
       c.strokeStyle = 'rgba(255,245,170,0.85)';
       c.beginPath(); c.moveTo(s.x + j, s.y - j); c.lineTo(e.x - j, e.y + j); c.stroke();
     }
-    // dots
+    // dots (hidden when zoomed out on big battles: unit symbols instead)
     const spread = Math.max(1, 0.45 / z), rad = Math.max(6, 2.2 / z);
-    for (const s of squads) {
+    for (const s of symbols ? [] : squads) {
       const fx = Math.cos(s.face), fy = Math.sin(s.face);
       for (let d = 0; d < s.n; d++) {
         const lx = (Math.floor(d / 4) - 0.5) * 16 * spread, ly = ((d % 4) - 1.5) * 15 * spread + (d % 2) * 4;
@@ -171,6 +178,7 @@
         c.fillStyle = TEAM[s.team]; c.fill(); c.lineWidth = 1.2 / z; c.strokeStyle = S.sel === s.pl ? '#fde047' : '#fff'; c.stroke();
       }
     }
+    if (symbols) drawSymbols(c, V, S, zr);
     c.restore();
 
     // screen-space overlays
@@ -188,7 +196,7 @@
       else emoji(c, SPOT[sp.kind], x, y + 1, R * 1.15);
       const marks = [];
       for (const t of snap.tk) if (t[0] === sp.id) marks.push([ICON[DL.Sim.KINDS[t[1]]] + (t[2] ? '⭐' : ''), 1]);
-      for (const t of snap.ov) if (t[1] === sp.id) marks.push([PL[t[0] % 3] + ICON[DL.Sim.KINDS[t[2]]], 1]);
+      for (const t of snap.ov) if (t[1] === sp.id) marks.push([unitLabel(S, t[0]) + ICON[DL.Sim.KINDS[t[2]]], 1]);
       for (const t of snap.pe) if (t[1] === sp.id) marks.push(['📻' + ICON[DL.Sim.KINDS[t[2]]], 0.5 + glow * 0.5]);
       marks.forEach((m, i) => {
         c.globalAlpha = m[1];
@@ -205,18 +213,18 @@
       c.fillStyle = TEAM[1 - team]; c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('?', x, y + 1);
       c.globalAlpha = 1;
     }
-    for (const s of squads) {
+    for (const s of symbols ? [] : squads) {
       if (s.team !== team) continue;
       const [x, y] = toScreen(V, s.x, s.y);
       const ic = s.pin ? '📌' : s.st === 4 ? '↩️' : (!small || S.sel === s.pl) && s.role ? ICON[DL.Sim.ROLES[s.role]] : '';
       if (ic) emoji(c, ic, x, y - 18 - (small ? 0 : 8), 14);
     }
-    for (const p of snap.pl) {
+    for (const p of symbols ? [] : snap.pl) {
       const mine = squads.filter(s => s.pl === p[0]);
       if (!mine.length) continue;
       const [x, y] = toScreen(V, p[1], p[2]);
       badge(c, x, y, 12, DARK[team], S.sel === p[0] ? '#fde047' : '#fff', S.sel === p[0] ? 3.5 : 2);
-      c.fillStyle = '#fff'; c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(PL[p[0] % 3], x, y + 1);
+      c.fillStyle = '#fff'; c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(PL[(p[8] || 0) % 3], x, y + 1);
       if (snap.t - p[3] < 1.6) emoji(c, '💭', x + 14, y - 12, 16);
     }
     for (const e of S.pops) {
@@ -230,6 +238,106 @@
     }
   }
 
+  // NATO-style echelon marks
+  const ECH = { 2: 'I I I', 3: 'X X', 4: 'X X X' };
+  function unitLabel(S, id) {
+    const n = S.snap; if (!n) return '';
+    const u = (n.un || []).find(q => q[0] === id);
+    if (!u) { const p = n.pl.find(q => q[0] === id); return p ? PL[(p[8] || 0) % 3] : ''; }
+    if (u[1] === 4) return '🏴';
+    if (u[1] === 3) return ['I', 'II', 'III'][childIndex(n, u)] || '';
+    const par = (n.un || []).find(q => q[0] === u[2]);
+    const pre = par && par[1] === 3 && n.sz === 2 ? (['I', 'II', 'III'][childIndex(n, par)] || '') + '·' : '';
+    return pre + (childIndex(n, u) + 1);
+    const p = n.pl.find(q => q[0] === id);
+    return p ? PL[(p[8] || 0) % 3] : '';
+  }
+  function childIndex(n, u) { const par = (n.un || []).find(q => q[0] === u[2]); return par ? par[10].indexOf(u[0]) : 0; }
+  function drawSymbols(c, V, S, zr) {
+    const n = S.snap, team = V.team, z = V.cam.z;
+    const uns = n.un || [];
+    // choose the level to show: far out -> top subordinates, closer -> companies
+    const top = uns.find(u => u[2] < 0);
+    if (!top) return;
+    let lv = zr < 1.3 ? top[1] - 1 : 2;
+    if (top[1] - 1 < 2) lv = 2;
+    const list = uns.filter(u => u[1] === lv && u[5] > 0);
+    const wpx = (lv === 3 ? 64 : 50) / z, hpx = wpx * 0.6;
+    for (const u of list) {
+      const x = u[3], y = u[4];
+      c.lineWidth = 3 / z; c.strokeStyle = S.sel === u[0] ? '#fde047' : '#fff';
+      c.fillStyle = TEAM[team];
+      c.beginPath(); c.roundRect(x - wpx / 2, y - hpx / 2, wpx, hpx, 4 / z); c.fill(); c.stroke();
+      // echelon marks above the box
+      c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2.5 / z;
+      const my = y - hpx / 2 - 9 / z;
+      if (lv === 3) { for (const dx of [-5, 5]) { c.beginPath(); c.moveTo(x + (dx - 4) / z, my + 5 / z); c.lineTo(x + (dx + 4) / z, my - 5 / z); c.moveTo(x + (dx - 4) / z, my - 5 / z); c.lineTo(x + (dx + 4) / z, my + 5 / z); c.stroke(); } }
+      else { for (const dx of [-7, 0, 7]) { c.beginPath(); c.moveTo(x + dx / z, my - 5 / z); c.lineTo(x + dx / z, my + 5 / z); c.stroke(); } }
+      c.fillStyle = '#fff'; c.font = 'bold ' + (hpx * 0.62) + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(unitLabel(S, u[0]), x, y + hpx * 0.04);
+      const f = u[6] ? u[5] / u[6] : 0;
+      c.fillStyle = '#0f172a'; c.fillRect(x - wpx / 2, y + hpx / 2 + 3 / z, wpx, 6 / z);
+      c.fillStyle = f > 0.5 ? '#4ade80' : f > 0.25 ? '#facc15' : '#f87171'; c.fillRect(x - wpx / 2, y + hpx / 2 + 3 / z, wpx * f, 6 / z);
+      const tk = u[9] && u[9][0];
+      if (tk) { c.font = (hpx * 0.55) + 'px sans-serif'; c.fillText(ICON[DL.Sim.KINDS[tk[1]]] + (tk[2] ? '⭐' : ''), x + wpx / 2 + hpx * 0.35, y); }
+      if (u[8] && u[7] >= 0) { c.font = (hpx * 0.55) + 'px sans-serif'; c.fillText(REP[u[7]], x - wpx / 2 - hpx * 0.35, y); }
+    }
+    // enemy symbols: cluster visible enemy squads that are close together
+    const en = Object.values(S.sq).filter(s => s.team !== team);
+    const cl = [];
+    for (const s of en) {
+      let c0 = cl.find(g => Math.hypot(g.x / g.k - s.x, g.y / g.k - s.y) < 420);
+      if (!c0) { c0 = { x: 0, y: 0, n: 0, k: 0 }; cl.push(c0); }
+      c0.x += s.x; c0.y += s.y; c0.n += s.n; c0.k++;
+    }
+    for (const g of cl) {
+      const x = g.x / g.k, y = g.y / g.k, w2 = (g.k > 6 ? 58 : 44) / z, h2 = w2 * 0.6;
+      c.fillStyle = TEAM[1 - team]; c.strokeStyle = '#fff'; c.lineWidth = 2.5 / z;
+      c.beginPath(); c.rect(x - w2 / 2, y - h2 / 2, w2, h2); c.fill(); c.stroke();
+      c.strokeStyle = '#fff'; c.lineWidth = 2 / z;
+      const my = y - h2 / 2 - 8 / z;
+      if (g.k > 6) { for (const dx of [-5, 5]) { c.beginPath(); c.moveTo(x + (dx - 4) / z, my + 4 / z); c.lineTo(x + (dx + 4) / z, my - 4 / z); c.moveTo(x + (dx - 4) / z, my - 4 / z); c.lineTo(x + (dx + 4) / z, my + 4 / z); c.stroke(); } }
+      else for (const dx of [-6, 0, 6]) { c.beginPath(); c.moveTo(x + dx / z, my - 4 / z); c.lineTo(x + dx / z, my + 4 / z); c.stroke(); }
+      c.fillStyle = '#fff'; c.font = 'bold ' + (h2 * 0.55) + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(g.n), x, y);
+    }
+  }
+
+  // fights stay visible when fully zoomed out: pulsing flashes where squads are firing
+  function drawFights(c, V, S, now) {
+    const ft = S.snap.ft; if (!ft || !ft.length) return;
+    const z = V.cam.z;
+    const fit = V.rot ? Math.min(V.w / V.map.h, (V.h - 170) / V.map.w) : Math.min(V.w / V.map.w, V.h / V.map.h);
+    if (z / fit >= 2.2) return;
+    const cl = [];
+    for (const f of ft) {
+      const x = f[0] * 10, y = f[1] * 10;
+      let g = cl.find(q => Math.hypot(q.x - x, q.y - y) < 260);
+      if (!g) { g = { x, y, n: 0 }; cl.push(g); }
+      g.x += (x - g.x) / (g.n + 1); g.y += (y - g.y) / (g.n + 1); g.n++;
+    }
+    for (const g of cl) {
+      const [x, y] = toScreen(V, g.x, g.y);
+      const ph = (now / 180 + g.x * 0.01) % 1;
+      const R0 = 10 + Math.min(14, g.n * 2);
+      c.globalAlpha = 0.35 + 0.35 * Math.sin(now / 120 + g.y);
+      c.beginPath(); c.arc(x, y, R0 + ph * 10, 0, 6.283); c.strokeStyle = '#fb923c'; c.lineWidth = 3; c.stroke();
+      c.globalAlpha = 1;
+      emoji(c, '💥', x, y, R0 + 6);
+    }
+  }
+  function drawContested(c, V, S, now) {
+    const snap = S.snap;
+    snap.z.forEach((zz, i) => {
+      if (!zz[1]) return;
+      const sp = V.map.spots[i];
+      const [x, y] = toScreen(V, sp.x, sp.y);
+      const ph = (now / 700) % 1;
+      c.globalAlpha = 1 - ph;
+      c.beginPath(); c.arc(x, y, 18 + ph * 22, 0, 6.283); c.strokeStyle = '#facc15'; c.lineWidth = 3; c.stroke();
+      c.globalAlpha = 1;
+    });
+  }
+
   function minimap(c, V, S, w, h) {
     const m = V.map;
     c.drawImage(V.terrain, 0, 0, w, h);
@@ -240,5 +348,5 @@
     c.strokeStyle = '#fde047'; c.lineWidth = 1.5;
     c.strokeRect(Math.min(a[0], b[0]) * kx, Math.min(a[1], b[1]) * ky, Math.abs(a[0] - b[0]) * kx, Math.abs(a[1] - b[1]) * ky);
   }
-  DL.Render = { buildTerrain, draw, minimap, toScreen, toWorld, toWorldD, ICON, SPOT, REP, PL, TEAM, spotName };
+  DL.Render = { drawFights, drawContested, unitLabel, buildTerrain, draw, minimap, toScreen, toWorld, toWorldD, ICON, SPOT, REP, PL, TEAM, spotName };
 })();

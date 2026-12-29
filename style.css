@@ -104,3 +104,19 @@ h1{margin:0 0 6px;font-size:30px}
 .glist .empty{color:#aab6c5;padding:14px;font-size:15px}
 .waiticon{font-size:64px}
 #tree{position:fixed;left:8px;top:calc(60px + env(safe-area-inset-top));width:min(330px,calc(100vw - 16px));max-height:calc(100vh - 260px);overflow-y:auto;background:rgba(15,20,28,.95);border:1px solid #44546a;border-radius:14px;padding:8px;z-index:9;display:flex;flex-direction:column;gap:3px;touch-action:pan-y}
+.trow{display:flex;align-items:center;gap:6px;width:100%;min-height:34px;padding:3px 6px;background:rgba(30,40,54,.9);border-radius:8px;font-size:14px;text-align:left}
+.trow .tn{min-width:58px;white-space:nowrap}
+.trow .hp{flex:1;min-width:30px}
+.trow .tt{white-space:nowrap;font-size:13px;max-width:120px;overflow:hidden}
+.trow .tr{width:20px}
+#tree .sh{margin-bottom:4px}
+.fi .nm{background:none;width:auto;font-size:13px;margin:0;color:#fde68a}
+.fi.up{border-left:3px solid #fde047}
+.fi.dec{opacity:.92}
+#feed{max-width:min(330px,60vw)}
+.fi{white-space:normal}
+.fi .nm{background:none;width:auto;font-size:13px;margin:0;color:#fde68a}
+.fi.up{border-left:3px solid #fde047}
+#feed{max-width:min(340px,62vw)}
+.fi{white-space:normal}
+.trow .onm{color:#cbd5e1;font-size:11px;max-width:70px;overflow:hidden;text-overflow:ellipsis}

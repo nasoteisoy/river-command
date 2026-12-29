@@ -88,7 +88,7 @@
       let score = 0;
       for (const k in W) score += W[k] * f[k];
       score -= Math.min(0.12, (move / n) * 0.002);
-      score += 0.08 * keep / n;
+      score += 0.16 * keep / n; // commitment: stick with the current split unless clearly better
       out.push({ a: cur.slice(), extra, score, f, sig: cnt.join(',') + '|' + rc });
     }
     (function rec(i) {

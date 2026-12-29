@@ -3,11 +3,15 @@
   const DL = window.DL;
   const T = { OPEN: 0, ROAD: 1, WOODS: 2, HILL: 3, BUILDING: 4, WALL: 5, WATER: 6, BRIDGE: 7 };
   const CELL = 20;
-  const COLS = 180, ROWS = 110;
-  const W = COLS * CELL, H = ROWS * CELL;
+  // battle sizes: 0 company, 1 battalion, 2 brigade
+  const SIZES = [{ cols: 180, rows: 110, bridges: 3 }, { cols: 250, rows: 150, bridges: 5 }, { cols: 330, rows: 200, bridges: 7 }];
   const SPEED = 17; // world units per real second (Dot Lab 34 at 0.5x)
 
-  function generate(seed) {
+  function generate(seed, size) {
+    size = size | 0;
+    const COLS = SIZES[size].cols, ROWS = SIZES[size].rows, NB = SIZES[size].bridges;
+    const W = COLS * CELL, H = ROWS * CELL;
+    const K = ROWS / 110;
     const rng = new DL.RNG(seed + '|map');
     const g = new Uint8Array(COLS * ROWS);
     const idx = (c, r) => r * COLS + c;
@@ -29,9 +33,10 @@
       for (let c = 0; c < COLS; c++) if (Math.abs(c + 0.5 - riverC[r]) <= halfW) g[idx(c, r)] = T.WATER;
     }
 
-    const off = rng.int(31, 36);
     const bridges = [];
-    const rowsB = [ROWS / 2 - off - 1, ROWS / 2 - 1, ROWS / 2 + off - 1];
+    const rowsB = [];
+    if (NB === 3) { const off = rng.int(31, 36); rowsB.push(ROWS / 2 - off - 1, ROWS / 2 - 1, ROWS / 2 + off - 1); }
+    else { const span = ROWS - 36 * K, step = span / (NB - 1); for (let i = 0; i < NB; i++) rowsB.push(Math.round(18 * K + step * i) - 1); }
     for (const rr of rowsB) {
       let c0 = COLS, c1 = 0;
       for (let r = rr - 1; r <= rr + 2; r++) for (let c = 0; c < COLS; c++) if (g[idx(c, r)] === T.WATER) { c0 = Math.min(c0, c); c1 = Math.max(c1, c); }
@@ -44,14 +49,25 @@
     for (let r = 0; r < ROWS; r++) { put(bank, r, T.ROAD, [T.OPEN]); put(bank + 1, r, T.ROAD, [T.OPEN]); }
 
     // left-bank feature sites (mirrored to the right bank)
-    const gapA = Math.round((rowsB[0] + rowsB[1]) / 2), gapB = Math.round((rowsB[1] + rowsB[2]) / 2);
     const flip = rng.chance(0.5);
-    const sites = [
-      { kind: flip ? 'hill' : 'village', c: bank - rng.int(9, 12), r: gapA + rng.int(-2, 2) },
-      { kind: flip ? 'village' : 'hill', c: bank - rng.int(9, 12), r: gapB + rng.int(-2, 2) },
-      { kind: 'hill', c: bank + 7, r: (rng.chance(0.5) ? gapA : gapB) + rng.int(-3, 3) },
-      { kind: 'village', c: bank - rng.int(24, 28), r: (rng.chance(0.5) ? rowsB[0] + 9 : rowsB[2] - 8) },
-    ];
+    let sites;
+    if (NB === 3) {
+      const gapA = Math.round((rowsB[0] + rowsB[1]) / 2), gapB = Math.round((rowsB[1] + rowsB[2]) / 2);
+      sites = [
+        { kind: flip ? 'hill' : 'village', c: bank - rng.int(9, 12), r: gapA + rng.int(-2, 2) },
+        { kind: flip ? 'village' : 'hill', c: bank - rng.int(9, 12), r: gapB + rng.int(-2, 2) },
+        { kind: 'hill', c: bank + 7, r: (rng.chance(0.5) ? gapA : gapB) + rng.int(-3, 3) },
+        { kind: 'village', c: bank - rng.int(24, 28), r: (rng.chance(0.5) ? rowsB[0] + 9 : rowsB[2] - 8) },
+      ];
+    } else {
+      sites = [];
+      for (let i = 0; i < NB - 1; i++) {
+        const g = Math.round((rowsB[i] + rowsB[i + 1]) / 2);
+        sites.push({ kind: (i % 2 === 0) === flip ? 'hill' : 'village', c: bank - rng.int(9, 12), r: g + rng.int(-2, 2) });
+        if (i % 2 === 1) sites.push({ kind: 'hill', c: bank + 7, r: g + rng.int(-3, 3) });
+      }
+      for (let i = 0; i < NB; i += 2) sites.push({ kind: i % 4 ? 'hill' : 'village', c: bank - rng.int(26, 32), r: rowsB[i] + rng.int(-4, 4) });
+    }
     const hills = [];
     const blob = (cx, cy, rx, ry, t, only, rough) => {
       for (let r = Math.floor(cy - ry - 1); r <= cy + ry + 1; r++) for (let c = Math.floor(cx - rx - 1); c <= cx + rx + 1; c++) {
@@ -65,10 +81,10 @@
       hills.push({ x, y, rx: rx * CELL, ry: ry * CELL }, { x: W - x, y: H - y, rx: rx * CELL, ry: ry * CELL });
     };
     for (const s of sites) if (s.kind === 'hill') addHill(s.c, s.r, s.c > bank ? 3.6 : 6, s.c > bank ? 4.5 : 5);
-    addHill(rng.int(14, 26), rng.int(40, 70), 7, 5);
-    addHill(rng.int(16, 30), rng.int(10, 22), 6, 4);
+    if (NB === 3) { addHill(rng.int(14, 26), rng.int(40, 70), 7, 5); addHill(rng.int(16, 30), rng.int(10, 22), 6, 4); }
+    else for (let i = 0; i < NB; i++) { addHill(rng.int(12, 30), Math.round(rowsB[i] + (i % 2 ? 12 : -12)), 7, 5); }
 
-    for (let i = 0; i < 13; i++) {
+    for (let i = 0; i < Math.round(13 * K * COLS / 180); i++) {
       const cx = rng.range(6, mid - 8), cy = rng.range(4, ROWS - 4);
       if (sites.some(s => Math.hypot(s.c - cx, s.r - cy) < 8)) continue;
       blob(cx, cy, rng.range(3, 7), rng.range(3, 6), T.WOODS, [T.OPEN], true);
@@ -91,14 +107,14 @@
       wall(s.c + 8, s.r - 3, 5, false);
       wall(s.c - 3, s.r + 11, 6, true);
     }
-    for (let k = 0; k < 7; k++) wall(rng.int(8, mid - 16), rng.int(4, ROWS - 12), rng.int(4, 8), rng.chance(0.5));
+    for (let k = 0; k < Math.round(7 * K * COLS / 180); k++) wall(rng.int(8, mid - 16), rng.int(4, ROWS - 12), rng.int(4, 8), rng.chance(0.5));
 
     // clear spawn lanes
     const spawnC = bank - 20;
     for (const b of bridges) for (let r = b.row - 7; r <= b.row + 8; r++) for (let c = spawnC - 5; c <= spawnC + 5; c++) put(c, r, T.OPEN, [T.BUILDING, T.WALL]);
 
     const map = {
-      seed, g, cols: COLS, rows: ROWS, cell: CELL, w: W, h: H, T, bridges, riverC, hills,
+      seed, size, nb: NB, g, cols: COLS, rows: ROWS, cell: CELL, w: W, h: H, T, bridges, riverC, hills,
       terrainAt(x, y) { const c = Math.floor(x / CELL), r = Math.floor(y / CELL); return inb(c, r) ? g[idx(c, r)] : T.WALL; },
     };
     map.blocked = (x, y) => { const t = map.terrainAt(x, y); return t === T.WATER || t === T.BUILDING || t === T.WALL; };
@@ -149,9 +165,7 @@
     const add = (kind, x, y, side) => { spots.push({ id: spots.length, kind, x, y, side }); };
     bridges.forEach(b => add('bridge', b.cx, b.cy, -1));
     const left = [
-      { kind: 'cross', x: (bank + 1) * CELL, y: bridges[0].cy },
-      { kind: 'cross', x: (bank + 1) * CELL, y: bridges[1].cy },
-      { kind: 'cross', x: (bank + 1) * CELL, y: bridges[2].cy },
+      ...bridges.map(b => ({ kind: 'cross', x: (bank + 1) * CELL, y: b.cy })),
       ...sites.map(s => ({ kind: s.kind, x: (s.c + 0.5) * CELL, y: (s.r + 0.5) * CELL })),
     ];
     for (const s of left) add(s.kind, s.x, s.y, 0);
@@ -172,15 +186,15 @@
     map.spots = spots;
     map.spawn = [0, 1].map(team => bridges.map((b, i) => {
       const x = spawnC * CELL, y = b.cy;
-      return team === 0 ? { x, y } : { x: W - x, y: H - bridges[2 - i].cy };
+      return team === 0 ? { x, y } : { x: W - x, y: H - bridges[NB - 1 - i].cy };
     }));
     return map;
   }
 
   // ---------- grid A* ----------
   function passableCell(map, c, r) {
-    if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return false;
-    const t = map.g[r * COLS + c];
+    if (c < 0 || r < 0 || c >= map.cols || r >= map.rows) return false;
+    const t = map.g[r * map.cols + c];
     return t !== T.WATER && t !== T.BUILDING && t !== T.WALL;
   }
   function nearestPassable(map, c, r) {
@@ -198,6 +212,7 @@
     get size() { return this.a.length; }
   }
   function findPath(map, x0, y0, x1, y1) {
+    const COLS = map.cols, ROWS = map.rows;
     let sc = Math.floor(x0 / CELL), sr = Math.floor(y0 / CELL);
     let tc = Math.floor(x1 / CELL), tr = Math.floor(y1 / CELL);
     [sc, sr] = nearestPassable(map, sc, sr);
@@ -250,5 +265,5 @@
     return out.length ? out : [{ x: x1, y: y1 }];
   }
 
-  DL.MapGen = { T, CELL, COLS, ROWS, W, H, SPEED, generate, findPath, passableCell };
+  DL.MapGen = { T, CELL, SIZES, SPEED, generate, findPath, passableCell };
 })();

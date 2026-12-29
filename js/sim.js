@@ -9,51 +9,120 @@
   const REPORTS = ['order', 'done', 'contact', 'pinned', 'help', 'cant', 'loss', 'ask', 'cap'];
   const dir = (t) => (t === 0 ? 1 : -1);
 
-  function create(seed, ai) {
-    const map = DL.MapGen.generate(seed);
+  // sizes: 0 company (3 platoons), 1 battalion (3 companies), 2 brigade (3 battalions)
+  const SZ = [
+    { time: 720, goal: 1000, maxTasks: 4 },
+    { time: 1080, goal: 2600, maxTasks: 6 },
+    { time: 1500, goal: 6000, maxTasks: 8 },
+  ];
+  const LVL = ['squad', 'platoon', 'company', 'battalion', 'brigade'];
+  function create(seed, ai, size) {
+    size = size | 0;
+    const map = DL.MapGen.generate(seed, size);
     const rng = new DL.RNG(seed + '|sim');
+    const nb = map.nb;
     const B = {
-      seed, map, rng, time: 0, over: false, winner: -1, why: '', paused: false,
-      score: [0, 0], zones: [0, 1, 2].map(i => ({ owner: -1, cap: 0, capTeam: -1, contested: false })),
-      squads: [], platoons: [], co: [], msgs: [], events: [], eid: 0, visT: 0, tick: 0,
+      seed, size, map, rng, time: 0, over: false, winner: -1, why: '', paused: false,
+      score: [0, 0], zones: map.spots.map((sp, i) => ({ owner: -1, cap: 0, capTeam: -1, contested: false, w: i < nb ? 1 : 0.4 })),
+      squads: [], platoons: [], units: [], co: [], msgs: [], events: [], eid: 0, visT: 0, tick: 0,
     };
+    const nPl = 3 ** (size + 1); // platoons per side
     const sizes = [];
-    for (let i = 0; i < 9; i++) sizes.push(rng.int(6, 8));
+    for (let i = 0; i < nPl * 3; i++) sizes.push(rng.int(6, 8));
+    const topLv = size + 2;
     for (let t = 0; t < 2; t++) {
-      B.co.push({ team: t, ai: !!ai[t], tasks: [], pending: [], over: {}, contacts: {}, next: 1, aiNext: 0.5, top: [], think: -99, focus: rng.int(0, 2), style: rng.int(0, 2) });
-      for (let p = 0; p < 3; p++) {
-        const sp = map.spawn[t][p];
-        const pl = { id: B.platoons.length, team: t, n: p, x: sp.x - dir(t) * 70, y: sp.y, tasks: [], purpose: '', next: 1 + p * 0.7 + t * 0.3, last: -99, think: -99, top: [], ghosts: [], squads: [], rep: {}, lostMark: 0, sig: '' };
+      const top = { id: B.units.length, team: t, lv: topLv, parent: -1, kids: [], n: 0, ai: !!ai[t], tasks: [], pending: [], over: {}, contacts: {}, next: 1, aiNext: 0.5, top: [], think: -99, focus: rng.int(0, nb - 1), style: rng.int(0, 2), inbox: [], x: 0, y: 0, lastRep: -1, repAt: -99 };
+      B.units.push(top); B.co.push(top);
+      // build the tree: each officer has 3 children
+      const mk = (parent, lv, n) => {
+        const u = { id: B.units.length, team: t, lv, parent: parent.id, kids: [], n, tasks: [], purpose: '', sig: '', next: 2 + n * 0.6 + t * 0.3, last: -99, think: -99, top: [], inbox: [], x: 0, y: 0, lastRep: -1, repAt: -99 };
+        B.units.push(u); parent.kids.push(u.id);
+        return u;
+      };
+      const pls = [];
+      (function build(u) {
+        if (u.lv === 2) { for (let k = 0; k < 3; k++) pls.push(mk(u, 1, k)); return; }
+        for (let k = 0; k < 3; k++) build(mk(u, u.lv - 1, k));
+      })(top);
+      pls.forEach((pl, j) => {
+        const fy = (j + 0.5) / nPl;
+        const sx = t === 0 ? map.spawn[0][0].x : map.w - map.spawn[0][0].x;
+        const y = 120 + fy * (map.h - 240);
+        Object.assign(pl, { x: sx - dir(t) * 70, y, squads: [], ghosts: [], rep: {}, lostMark: 0 });
         B.platoons.push(pl);
-        for (let s = 0; s < 3; s++) {
-          const k = (t === 0 ? p : 2 - p) * 3 + s; // mirrored strengths
-          const x = sp.x + (s === 0 ? 40 : -30) * dir(t), y = sp.y + (s === 0 ? 0 : s === 1 ? -90 : 90);
-          const sq = { id: B.squads.length, team: t, pl: pl.id, n: s, x, y, n0: sizes[k], alive: sizes[k], hp: 0, supp: 0, morale: 1, pinned: false,
-            state: 'Hold', st: 0, role: 'idle', key: '', tx: x, ty: y, fx: 0, fy: 0, stage: 0, path: [], goal: null, face: t ? Math.PI : 0,
+        for (let q = 0; q < 3; q++) {
+          const k = (t === 0 ? j : nPl - 1 - j) * 3 + q; // mirrored strengths
+          const x = sx + (q === 0 ? 40 : -30) * dir(t), yy = y + (q === 0 ? 0 : q === 1 ? -90 : 90);
+          const sq = { id: B.squads.length, team: t, pl: pl.id, n: q, x, y: yy, n0: sizes[k], alive: sizes[k], hp: 0, supp: 0, morale: 1, pinned: false,
+            state: 'Hold', st: 0, role: 'idle', key: '', tx: x, ty: yy, fx: 0, fy: 0, stage: 0, path: [], goal: null, face: t ? Math.PI : 0,
             tgt: -1, seen: -99, fbUntil: 0, arrived: false, spot: -1, cool: 0, rest: 0 };
-          pl.squads.push(sq.id); B.squads.push(sq);
+          pl.squads.push(sq.id); pl.kids.push(sq.id); B.squads.push(sq);
         }
-      }
+      });
     }
+    for (const lv of [2, 3, 4]) for (const u of B.units) if (u.lv === lv) center(B, u);
     return B;
   }
+  const kidsOf = (B, u) => u.kids.map(i => B.units[i]);
+  function center(B, u) {
+    const ks = kidsOf(B, u).filter(k => k.lv === 1 ? live(B, k).length : true);
+    if (!ks.length) return;
+    u.x = ks.reduce((a, k) => a + k.x, 0) / ks.length - dir(u.team) * 40; u.y = ks.reduce((a, k) => a + k.y, 0) / ks.length;
+  }
+  function unitStr(B, u) { return u.lv === 1 ? plStr(B, u) : kidsOf(B, u).reduce((a, k) => a + unitStr(B, k), 0); }
+  function unitAlive(B, u) { return u.lv === 1 ? live(B, u).reduce((a, s) => a + s.alive, 0) : kidsOf(B, u).reduce((a, k) => a + unitAlive(B, k), 0); }
+  function unitFull(B, u) { return u.lv === 1 ? u.squads.reduce((a, i) => a + B.squads[i].n0, 0) : kidsOf(B, u).reduce((a, k) => a + unitFull(B, k), 0); }
 
   const live = (B, pl) => pl.squads.map(i => B.squads[i]).filter(s => s.alive > 0);
   const sqStr = (s) => (s.alive / 8) * (0.6 + 0.4 * s.morale) * (s.pinned ? 0.8 : 1);
   const plStr = (B, pl) => live(B, pl).reduce((a, s) => a + sqStr(s), 0);
 
+  function nearestSpot(B, x, y) { let bi = -1, bd = 1e9; B.map.spots.forEach((s, i) => { const d = Math.hypot(s.x - x, s.y - y); if (d < bd) { bd = d; bi = i; } }); return bd < 700 ? bi : -1; }
+  function decision(B, u, tasks) {
+    if (B.size === 0 && u.lv < 2) return; // company game keeps the old feed
+    const t0 = tasks[0];
+    B.events.push({ id: ++B.eid, t: B.time, team: u.team, pl: u.id, k: 0, x: Math.round(u.x), y: Math.round(u.y), s: t0 ? t0.s : -1, tk: t0 ? KINDS.indexOf(t0.k) : (t0 === undefined ? -1 : -1), rsv: t0 && t0.k === 'reserve' ? 1 : 0, dec: 1, n: tasks.length });
+    if (B.events.length > 80) B.events.shift();
+  }
   function report(B, team, pl, kind, x, y, gap) {
-    const o = pl >= 0 ? B.platoons[pl] : B.co[team];
+    const o = pl >= 0 ? B.units[pl] : B.co[team];
     o.rep = o.rep || {};
     if (B.time - (o.rep[kind] == null ? -999 : o.rep[kind]) < (gap == null ? 15 : gap)) return;
     o.rep[kind] = B.time;
-    B.events.push({ id: ++B.eid, t: B.time, team, pl, k: REPORTS.indexOf(kind), x: Math.round(x), y: Math.round(y) });
+    B.events.push({ id: ++B.eid, t: B.time, team, pl, k: REPORTS.indexOf(kind), x: Math.round(x), y: Math.round(y), s: kind === 'cap' ? nearestSpot(B, x, y) : undefined });
     if (B.events.length > 60) B.events.shift();
     // urgent news wakes the commanders above after a short radio delay
     if (pl >= 0 && ['contact', 'help', 'cant', 'pinned', 'done', 'ask'].includes(kind)) {
       o.next = Math.min(o.next, Math.max(B.time + 1, o.last + 5));
       const co = B.co[team];
       if (kind !== 'done') co.next = Math.min(co.next, Math.max(B.time + 3, (co.last || 0) + 8));
+    }
+    // roll the report up the chain as a summary, slower at each level
+    if (pl >= 0 && kind !== 'order') {
+      const sp = nearestSpot(B, x, y);
+      let u = B.units[pl], delay = 0;
+      u.lastRep = REPORTS.indexOf(kind); u.repAt = B.time;
+      while (u.parent >= 0) {
+        u = B.units[u.parent]; delay += 2 + u.lv;
+        B.msgs.push({ u: u.id, from: pl, k: REPORTS.indexOf(kind), at: B.time + delay, x, y, s: sp });
+      }
+    }
+  }
+  function deliverReports(B) {
+    if (!B.msgs.length) return;
+    const due = B.msgs.filter(m => m.at <= B.time);
+    if (!due.length) return;
+    B.msgs = B.msgs.filter(m => m.at > B.time);
+    for (const m of due) {
+      const u = B.units[m.u]; u.lastRep = m.k; u.repAt = B.time; if (m.k !== 1 && m.k !== 0) u.next = Math.min(u.next, B.time + 2);
+      // each officer above platoon posts one clean rolled-up report (throttled per officer + kind)
+      if (u.lv >= 2 && m.k !== 1) {
+        u.feedAt = u.feedAt || {};
+        if (B.time - (u.feedAt[m.k] == null ? -999 : u.feedAt[m.k]) < 25) continue;
+        u.feedAt[m.k] = B.time;
+        B.events.push({ id: ++B.eid, t: B.time, team: u.team, pl: u.id, k: m.k, x: Math.round(m.x), y: Math.round(m.y), s: m.s, up: 1 });
+        if (B.events.length > 80) B.events.shift();
+      }
     }
   }
 
@@ -65,7 +134,7 @@
     if (o.a === 'add') {
       if (!B.map.spots[spot] || !KINDS.includes(o.k)) return;
       const pl = o.p == null ? -1 : o.p | 0;
-      if (pl >= 0 && (!B.platoons[pl] || B.platoons[pl].team !== team)) return;
+      if (pl >= 0 && (!B.units[pl] || B.units[pl].team !== team || B.units[pl].lv >= B.co[team].lv || B.units[pl].lv < 1)) return;
       co.pending = co.pending.filter(m => !(m.a === 'add' && (pl >= 0 ? m.p === pl : m.p < 0 && m.s === spot)));
       co.pending.push({ a: 'add', s: spot, k: o.k, h: o.h ? 1 : 0, p: pl, at: B.time + (co.ai ? 0 : P.delay) });
     } else if (o.a === 'del') {
@@ -89,7 +158,7 @@
         if (m.p >= 0) co.over[m.p] = task;
         else {
           const i = co.tasks.findIndex(t => t.s === m.s);
-          if (i >= 0) co.tasks[i] = task; else { co.tasks.push(task); if (co.tasks.length > P.maxTasks) co.tasks.shift(); }
+          if (i >= 0) co.tasks[i] = task; else { co.tasks.push(task); if (co.tasks.length > SZ[B.size].maxTasks) co.tasks.shift(); }
         }
       } else if (m.p >= 0) delete co.over[m.p];
       else co.tasks = co.tasks.filter(t => t.s !== m.s);
@@ -112,17 +181,20 @@
     co.aiNext = B.time + 40 + B.rng.range(0, 15);
     const t = co.team, mine = B.squads.filter(s => s.team === t).reduce((a, s) => a + s.alive, 0);
     const full = B.squads.filter(s => s.team === t).reduce((a, s) => a + s.n0, 0);
-    const val = [0, 1, 2].map(i => {
-      const sp = B.map.spots[i], z = B.zones[i];
-      let v = (i === co.focus ? 0.6 : 0) + B.rng.range(0, 0.35);
-      if (z.owner === t) v += 0.5;
-      v -= threatAt(B, t, sp.x, sp.y, 400) * 0.12;
+    const nb = B.map.nb, nUnits = co.kids.length * (B.size ? 3 : 1);
+    const val = B.map.spots.map((sp, i) => {
+      const z = B.zones[i];
+      let v = (i === co.focus ? 0.3 : 0) + B.rng.range(0, 0.35) + (i < nb ? 0.8 : 0);
+      if (z.owner === t) v += 0.4; else if (z.owner === 1 - t) v += 0.3;
+      // spots on our side are for holding / watching, enemy-side spots are raids
+      if (sp.side === 1 - t) v -= 0.5;
+      v -= threatAt(B, t, sp.x, sp.y, 400) * 0.06;
       return { i, v };
     }).sort((a, b) => b.v - a.v);
-    const count = mine < full * 0.5 ? 1 : (co.style === 0 ? 3 : 2);
-    const want = val.slice(0, count).map((o, j) => ({ s: o.i, k: B.zones[o.i].owner === t ? 'hold' : 'take', h: j === 0 ? 1 : 0 }));
-    if (count === 2 && co.style === 2) want.push({ s: val[2].i, k: 'screen', h: 0 });
-    co.tasks = want; co.next = B.time;
+    const count = mine < full * 0.5 ? Math.max(1, Math.round(nb / 2)) : (co.style === 0 ? nb : Math.max(2, nb - 1));
+    const want = val.slice(0, count).map((o, j) => ({ s: o.i, k: B.zones[o.i].owner === t ? 'hold' : 'take', h: j < Math.max(1, Math.round(count / 3)) ? 1 : 0 }));
+    if (co.style === 2 && val[count]) want.push({ s: val[count].i, k: 'screen', h: 0 });
+    co.tasks = want.slice(0, SZ[B.size].maxTasks); co.next = B.time;
   }
 
   // ---------- company split ----------
@@ -141,6 +213,7 @@
     const sig = JSON.stringify(tasks);
     if (sig === pl.sig) return;
     pl.sig = sig; pl.tasks = tasks; pl.purpose = purpose;
+    if (tasks.length) decision(B, pl, tasks);
     pl.next = B.time + 0.8; pl.forced = true;
     report(B, pl.team, pl.id, 'order', pl.x, pl.y, 4);
   }
@@ -160,7 +233,7 @@
     const tasks = co.tasks.map((k, i) => {
       const s = map.spots[k.s];
       const th = threatAt(B, t, s.x, s.y, 450);
-      const enemyHeld = k.s < 3 && B.zones[k.s].owner === 1 - t;
+      const enemyHeld = k.s < B.map.nb && B.zones[k.s].owner === 1 - t;
       const base = k.k === 'screen' ? 1.2 : k.k === 'hold' ? 1.8 : 2.2;
       return { key: 's' + k.s, src: k, x: s.x, y: s.y, prio: k.h ? 2 : 1, threat: th + (enemyHeld ? 1 : 0),
         need: Math.max(base * (k.h ? 1.5 : 1), th * (k.k === 'screen' ? 0.6 : 1.3)) * (1 - i * 0.06), q: s.q, cap: k.k === 'screen' ? 1 : 0 };
@@ -179,6 +252,76 @@
     });
     co.top = top.map(o => ({ sc: o.score, g: group(o.a, tasks, k => [k.src.s, k.src.k]) }));
   }
+  // ---------- higher officers (battalion / brigade): same brain, children are officers ----------
+  const isUnder = (B, u, anc) => { let x = u; while (x.parent >= 0) { if (x.parent === anc) return true; x = B.units[x.parent]; } return false; };
+  function officerThink(B, u) {
+    const t = u.team, map = B.map;
+    u.last = B.time; u.next = B.time + 16 + u.lv * 6 + B.rng.range(0, 4);
+    const kids = kidsOf(B, u).filter(k => unitAlive(B, k) > 0);
+    const free = [], direct = {};
+    // orders aimed by the top commander at a specific subordinate
+    const top = B.co[t];
+    for (const k of kids) {
+      let forced = null;
+      for (const pid of Object.keys(top.over)) {
+        const p = +pid;
+        if (p === k.id || isUnder(B, B.units[p], k.id)) { forced = top.over[pid]; if (p !== k.id) forced = Object.assign({}, forced, { sub: p }); }
+      }
+      if (forced) giveU(B, k, [{ s: forced.s, k: forced.k, h: forced.h }], forced.k, forced.sub); else free.push(k);
+    }
+    if (!u.tasks.length || !free.length) {
+      for (const k of free) giveU(B, k, [], '');
+      u.top = []; return;
+    }
+    const tasks = u.tasks.map((k, i) => {
+      const s = map.spots[k.s];
+      const th = threatAt(B, t, s.x, s.y, 450);
+      const enemyHeld = k.s < map.nb && B.zones[k.s].owner === 1 - t;
+      const base = k.k === 'screen' ? 1.2 : k.k === 'hold' ? 1.8 : 2.2;
+      const scale = 3 ** (u.lv - 2); // strength units: a company ~ 3 platoons
+      return { key: 's' + k.s, src: k, x: s.x, y: s.y, prio: k.h ? 2 : 1, threat: th + (enemyHeld ? 1 : 0),
+        need: Math.max(base * (k.h ? 1.5 : 1), th * (k.k === 'screen' ? 0.6 : 1.3)) * (1 - i * 0.06) * scale, q: s.q, cap: k.k === 'screen' ? 1 : 0 };
+    });
+    const rs = reserveSpot(B, t, tasks);
+    const units = free.map(k => ({ id: k.id, str: unitStr(B, k), x: k.x, y: k.y, prev: k.tasks[0] ? (k.tasks[0].k === 'reserve' ? 'R' : 's' + k.tasks[0].s) : '' }));
+    const res = free.length > 2 ? { x: rs.x, y: rs.y, q: rs.q, reach: 70 * (u.lv - 1) } : null;
+    const planTop = DL.Brain.plan(units, tasks, res, map.travel, { bundle: true, support: 45 * (u.lv - 1), slack: 0 });
+    if (!planTop.length) return;
+    const best = planTop[0];
+    free.forEach((k, i) => {
+      const a = best.a[i];
+      if (a < 0) return giveU(B, k, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
+      const list = [tasks[a].src];
+      if (best.extra[i] != null) list.push(tasks[best.extra[i]].src);
+      giveU(B, k, list.map(q => ({ s: q.s, k: q.k, h: q.h })), list[0].k);
+    });
+    u.top = planTop.map(o => ({ sc: o.score, g: group(o.a, tasks, k => [k.src.s, k.src.k]) }));
+    u.think = B.time;
+  }
+  // give an officer (company/battalion/platoon) its tasks; orders travel down with a delay per level
+  function giveU(B, k, tasks, purpose, sub) {
+    if (k.lv === 1 && sub == null) return give(B, k, tasks, purpose);
+    const sig = JSON.stringify([tasks, sub]);
+    if (sig === k.sig && k.lv > 1) return;
+    const delay = 1.5 + (B.co[k.team].lv - k.lv) * 1.5;
+    k.inbox = k.inbox.filter(m => false);
+    k.inbox.push({ tasks, purpose, sub, at: B.time + delay, sig });
+    if (k.lv > 1) k.sig = sig;
+  }
+  function deliverDown(B, k) {
+    if (!k.inbox.length) return;
+    const due = k.inbox.filter(m => m.at <= B.time);
+    if (!due.length) return;
+    k.inbox = [];
+    const m = due[due.length - 1];
+    if (k.lv === 1) { k.sig = ''; return give(B, k, m.tasks, m.purpose); }
+    k.tasks = m.tasks; k.purpose = m.purpose;
+    if (m.tasks.length) decision(B, k, m.tasks);
+    k.direct = m.sub != null ? { id: m.sub, task: m.tasks[0] } : null;
+    k.next = B.time + 0.5;
+    report(B, k.team, -1, 'order', k.x, k.y, 6);
+  }
+
   function group(a, tasks, f) {
     const m = {};
     for (const i of a) m[i] = (m[i] || 0) + 1;
@@ -189,7 +332,7 @@
   function subTasks(B, pl, k, share, multi) {
     const map = B.map, t = pl.team, d = dir(t), s = map.spots[k.s];
     const th = threatAt(B, t, s.x, s.y, 380);
-    const mine = k.s < 3 ? B.zones[k.s].owner === t : false;
+    const mine = B.zones[k.s].owner === t;
     const out = [];
     const pr = k.h ? 2 : 1;
     const add = (role, x, y, o) => {
@@ -281,14 +424,38 @@
   }
 
   // ---------- vision ----------
+  // spatial grid (rebuilt each vision pass) for sight, targeting and local counts
+  const GC = 320;
+  function buildGrid(B) {
+    const cols = Math.ceil(B.map.w / GC) + 1, rows = Math.ceil(B.map.h / GC) + 1;
+    const g = B.grid && B.grid.cols === cols ? B.grid : (B.grid = { cols, rows, cells: Array.from({ length: cols * rows }, () => []) });
+    for (const c of g.cells) c.length = 0;
+    for (const s of B.squads) {
+      if (s.alive <= 0) continue;
+      const c = Math.min(cols - 1, Math.max(0, Math.floor(s.x / GC))), r = Math.min(rows - 1, Math.max(0, Math.floor(s.y / GC)));
+      s.gc = c; s.gr = r; g.cells[r * cols + c].push(s);
+    }
+    return g;
+  }
+  function near(B, x, y, rad, out) {
+    const g = B.grid; out.length = 0;
+    if (!g) return out;
+    const c0 = Math.max(0, Math.floor((x - rad) / GC)), c1 = Math.min(g.cols - 1, Math.floor((x + rad) / GC));
+    const r0 = Math.max(0, Math.floor((y - rad) / GC)), r1 = Math.min(g.rows - 1, Math.floor((y + rad) / GC));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) for (const s of g.cells[r * g.cols + c]) out.push(s);
+    return out;
+  }
+  const NB1 = [], NB2 = [];
   function vision(B) {
+    buildGrid(B);
     for (const s of B.squads) { s.tgt = -1; s.vis = 0; s.bd = 1e9; }
-    for (let i = 0; i < 9; i++) {
-      const a = B.squads[i]; if (a.alive <= 0) continue;
-      for (let j = 9; j < 18; j++) {
-        const b = B.squads[j]; if (b.alive <= 0) continue;
+    const R = P.sight * 1.25;
+    for (const a of B.squads) {
+      if (a.alive <= 0 || a.team !== 0) continue;
+      for (const b of near(B, a.x, a.y, R, NB1)) {
+        if (b.team !== 1) continue;
         const d = dist(a.x, a.y, b.x, b.y);
-        if (d > P.sight * 1.25) continue;
+        if (d > R) continue;
         const los = B.map.los(a.x, a.y, b.x, b.y);
         if (los < 0.2 && d > 80) continue;
         for (const [o, e] of [[a, b], [b, a]]) {
@@ -308,7 +475,7 @@
   // ---------- squad FSM ----------
   function go(B, s, x, y, dt, mul) {
     if (!s.goal || dist(s.goal.x, s.goal.y, x, y) > 50) {
-      if (B.paths > 3) return false;
+      if (B.paths > 10 + B.size * 16) return false;
       B.paths++;
       s.path = DL.MapGen.findPath(B.map, s.x, s.y, x, y); s.goal = { x, y };
     }
@@ -334,7 +501,7 @@
     s.pinned = was ? s.supp > 0.35 : s.supp > 0.65;
     if (s.pinned && !was) report(B, s.team, s.pl, 'pinned', s.x, s.y, 25);
     let friends = 0, foes = 0;
-    for (const o of B.squads) if (o !== s && o.alive > 0 && dist(o.x, o.y, s.x, s.y) < 300) { if (o.team === s.team) friends++; else if (o.vis) foes++; }
+    for (const o of near(B, s.x, s.y, 300, NB2)) if (o !== s && o.alive > 0 && dist(o.x, o.y, s.x, s.y) < 300) { if (o.team === s.team) friends++; else if (o.vis) foes++; }
     const loss = 1 - s.alive / s.n0;
     const target = clamp(1.05 - loss * 0.7 - s.supp * 0.3 - (foes > friends + 2 ? 0.25 : 0) + Math.min(0.1, friends * 0.05), 0, 1);
     s.morale += (target - s.morale) * Math.min(1, dt * 0.15);
@@ -356,7 +523,7 @@
       const sp = B.map.spots[s.spot];
       const relevant = inRange && (dist(e.x, e.y, sp.x, sp.y) < 330 || ed < 160);
       if (relevant) {
-        const helper = B.squads.some(o => o !== s && o.team === s.team && o.alive > 0 && o.state === 'Suppress' && dist(o.x, o.y, e.x, e.y) < 280);
+        const helper = near(B, e.x, e.y, 280, []).some(o => o !== s && o.team === s.team && o.alive > 0 && o.state === 'Suppress' && dist(o.x, o.y, e.x, e.y) < 280);
         if ((s.state === 'Assault' && s.st < 8) || e.supp > 0.3 || (helper && e.supp > 0.15) || (s.state === 'Suppress' && s.st > 14) || friends > foes + 1) ns = 'Assault';
         else ns = 'Suppress';
       } else ns = gd > 15 ? 'Move' : 'Hold';
@@ -409,7 +576,8 @@
   function zones(B, dt) {
     B.zones.forEach((z, i) => {
       const sp = B.map.spots[i], c = [0, 0];
-      for (const s of B.squads) if (s.alive > 0 && dist(s.x, s.y, sp.x, sp.y) < P.zone) c[s.team]++;
+      const rad = i < B.map.nb ? P.zone : P.zone * 0.8;
+      for (const s of near(B, sp.x, sp.y, rad, NB2)) if (s.alive > 0 && dist(s.x, s.y, sp.x, sp.y) < rad) c[s.team]++;
       const who = c[0] && !c[1] ? 0 : c[1] && !c[0] ? 1 : -1;
       z.contested = !!(c[0] && c[1]);
       if (who >= 0) {
@@ -419,7 +587,7 @@
           if (z.cap >= 1) { z.owner = who; z.cap = 0; z.capTeam = -1; for (const t of [0, 1]) report(B, t, -1, 'cap', sp.x, sp.y, 0); }
         }
       } else { z.owner = -1; z.cap = 0; z.capTeam = -1; }
-      if (z.owner >= 0) B.score[z.owner] += dt;
+      if (z.owner >= 0) B.score[z.owner] += dt * z.w;
     });
   }
 
@@ -432,13 +600,22 @@
       for (const id in co.contacts) { co.contacts[id].age += dt; if (co.contacts[id].age > P.memory) delete co.contacts[id]; }
     }
     B.visT -= dt;
-    if (B.visT <= 0) { vision(B); B.visT = 0.5; }
+    if (B.visT <= 0) { vision(B); B.visT = B.size ? 0.8 : 0.5; }
+    else if (B.tick % 2 === 0) buildGrid(B);
+    deliverReports(B);
     for (const co of B.co) {
       if (co.ai && B.time >= co.aiNext) aiCommand(B, co);
       deliver(B, co);
-      if (B.time >= co.next) companyThink(B, co);
+      if (B.time >= co.next) { if (B.size === 0) companyThink(B, co); else topThink(B, co); }
+    }
+    if (B.size) for (const u of B.units) {
+      if (u.lv < 2 || u.lv >= B.co[u.team].lv) continue;
+      deliverDown(B, u);
+      if (B.time >= u.next) midThink(B, u);
+      center(B, u);
     }
     for (const pl of B.platoons) {
+      if (B.size) deliverDown(B, pl);
       const sqs = live(B, pl);
       if (!sqs.length) continue;
       if (B.time >= pl.next) platoonThink(B, pl);
@@ -450,13 +627,123 @@
       if (lost < pl.lostMark - 4) pl.lostMark = lost;
     }
     // alternate order for fairness
-    for (let i = 0; i < 18; i++) squad(B, B.squads[B.tick % 2 ? i : 17 - i], dt);
+    const n = B.squads.length;
+    for (let i = 0; i < n; i++) squad(B, B.squads[B.tick % 2 ? i : n - 1 - i], dt);
     zones(B, dt);
+    const goal = SZ[B.size].goal;
     for (const t of [0, 1]) {
-      if (B.score[t] >= P.goal) return end(B, t, 'goal');
+      if (B.score[t] >= goal) return end(B, t, 'goal');
       if (!B.squads.some(s => s.team === t && s.alive > 0)) return end(B, 1 - t, 'wipe');
     }
-    if (B.time >= P.time) { const a = Math.floor(B.score[0]), b = Math.floor(B.score[1]); end(B, a === b ? -1 : a > b ? 0 : 1, 'time'); }
+    if (B.time >= SZ[B.size].time) { const a = Math.floor(B.score[0]), b = Math.floor(B.score[1]); end(B, a === b ? -1 : a > b ? 0 : 1, 'time'); }
+  }
+
+  // top commander above company level: split its direct subordinates (battalions or companies)
+  function topThink(B, co) {
+    co.last = B.time; co.next = B.time + 20;
+    const t = co.team;
+    const kids = kidsOf(B, co).filter(k => unitAlive(B, k) > 0);
+    const free = [];
+    for (const k of kids) {
+      let forced = null, sub = null;
+      for (const pid of Object.keys(co.over)) {
+        const p = +pid;
+        if (p === k.id || isUnder(B, B.units[p], k.id)) { forced = co.over[pid]; sub = p; }
+      }
+      if (forced) giveU(B, k, [{ s: forced.s, k: forced.k, h: forced.h }], forced.k, sub === k.id ? null : sub); else free.push(k);
+    }
+    if (!co.tasks.length || !free.length) { for (const k of free) giveU(B, k, [], ''); co.top = []; return; }
+    const tasks = mkTasks(B, co, co.tasks);
+    const rs = reserveSpot(B, t, tasks);
+    const units = free.map(k => ({ id: k.id, str: unitStr(B, k), x: k.x, y: k.y, prev: k.tasks[0] ? (k.tasks[0].k === 'reserve' ? 'R' : 's' + k.tasks[0].s) : '' }));
+    const planTop = DL.Brain.plan(units, tasks, free.length > 2 ? { x: rs.x, y: rs.y, q: rs.q, reach: 70 * co.lv } : null, B.map.travel, { bundle: true, support: 45 * co.lv, slack: 0 });
+    if (!planTop.length) return;
+    const best = planTop[0];
+    free.forEach((k, i) => {
+      const a = best.a[i];
+      if (a < 0) return giveU(B, k, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
+      const list = [tasks[a].src];
+      if (best.extra[i] != null) list.push(tasks[best.extra[i]].src);
+      giveU(B, k, list.map(q => ({ s: q.s, k: q.k, h: q.h })), list[0].k);
+    });
+    co.top = planTop.map(o => ({ sc: o.score, g: group(o.a, tasks, k => [k.src.s, k.src.k]) }));
+  }
+  function mkTasks(B, u, list) {
+    const t = u.team, map = B.map;
+    return list.map((k, i) => {
+      const s = map.spots[k.s];
+      const th = threatAt(B, t, s.x, s.y, 450);
+      const enemyHeld = k.s < map.nb && B.zones[k.s].owner === 1 - t;
+      const base = k.k === 'screen' ? 1.2 : k.k === 'hold' ? 1.8 : 2.2;
+      const scale = 3 ** (u.lv - 2);
+      return { key: 's' + k.s, src: k, x: s.x, y: s.y, prio: k.h ? 2 : 1, threat: th + (enemyHeld ? 1 : 0),
+        need: Math.max(base * (k.h ? 1.5 : 1), th * (k.k === 'screen' ? 0.6 : 1.3)) * (1 - i * 0.06) * scale, q: s.q, cap: k.k === 'screen' ? 1 : 0 };
+    });
+  }
+  // middle officer: if the top aimed an order at one of its own subordinates, honour it
+  function midThink(B, u) {
+    if (u.direct && B.co[u.team].over[u.direct.id]) {
+      const keep = B.co[u.team].over;
+      const saved = u.tasks;
+      // temporarily treat the direct order as an override on this officer's child
+      const child = B.units[u.direct.id];
+      const host = kidsOf(B, u).find(k => k.id === child.id || isUnder(B, child, k.id));
+      if (host) {
+        officerThinkFiltered(B, u, host, child);
+        return;
+      }
+    }
+    if (u.lv === 2) return companyMid(B, u);
+    officerThink(B, u);
+  }
+  function officerThinkFiltered(B, u, host, child) {
+    const d = u.direct.task;
+    const t = u.team;
+    u.last = B.time; u.next = B.time + 16 + u.lv * 6;
+    const kids = kidsOf(B, u).filter(k => unitAlive(B, k) > 0 && k !== host);
+    giveU(B, host, [{ s: d.s, k: d.k, h: d.h }], d.k, child.id === host.id ? null : child.id);
+    if (!u.tasks.length || !kids.length) { for (const k of kids) giveU(B, k, [], ''); return; }
+    const tasks = mkTasks(B, u, u.tasks);
+    const rs = reserveSpot(B, t, tasks);
+    const units = kids.map(k => ({ id: k.id, str: unitStr(B, k), x: k.x, y: k.y, prev: k.tasks[0] ? (k.tasks[0].k === 'reserve' ? 'R' : 's' + k.tasks[0].s) : '' }));
+    const planTop = DL.Brain.plan(units, tasks, kids.length > 2 ? { x: rs.x, y: rs.y, q: rs.q, reach: 70 * u.lv } : null, B.map.travel, { bundle: true, support: 45 * u.lv, slack: 1 });
+    if (!planTop.length) return;
+    const best = planTop[0];
+    kids.forEach((k, i) => {
+      const a = best.a[i];
+      if (a < 0) return giveU(B, k, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
+      const list = [tasks[a].src];
+      if (best.extra[i] != null) list.push(tasks[best.extra[i]].src);
+      giveU(B, k, list.map(q => ({ s: q.s, k: q.k, h: q.h })), list[0].k);
+    });
+    u.top = planTop.map(o => ({ sc: o.score, g: group(o.a, tasks, k => [k.src.s, k.src.k]) }));
+  }
+  // a company under a battalion/brigade: same split as the old company commander, but tasks come from above
+  function companyMid(B, co) {
+    const t = co.team, map = B.map;
+    co.last = B.time; co.next = B.time + 18 + B.rng.range(0, 3);
+    const pls = kidsOf(B, co).filter(p => live(B, p).length);
+    const free = [];
+    const over = B.co[t].over;
+    for (const p of pls) {
+      if (over[p.id]) give(B, p, [{ s: over[p.id].s, k: over[p.id].k, h: over[p.id].h }], over[p.id].k); else free.push(p);
+    }
+    if (!co.tasks.length || !free.length) { for (const p of free) give(B, p, [], ''); co.top = []; return; }
+    const tasks = mkTasks(B, co, co.tasks);
+    const rs = reserveSpot(B, t, tasks);
+    const units = free.map(p => ({ id: p.id, str: plStr(B, p), x: p.x, y: p.y, prev: p.tasks[0] ? (p.tasks[0].k === 'reserve' ? 'R' : 's' + p.tasks[0].s) : '' }));
+    const top = DL.Brain.plan(units, tasks, { x: rs.x, y: rs.y, q: rs.q, reach: 70 }, map.travel, { bundle: true, support: 45, slack: 0 });
+    if (!top.length) return;
+    const best = top[0];
+    free.forEach((p, i) => {
+      const a = best.a[i];
+      if (a < 0) return give(B, p, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
+      const list = [tasks[a].src];
+      if (best.extra[i] != null) list.push(tasks[best.extra[i]].src);
+      give(B, p, list.map(k => ({ s: k.s, k: k.k, h: k.h })), list[0].k);
+    });
+    co.top = top.map(o => ({ sc: o.score, g: group(o.a, tasks, k => [k.src.s, k.src.k]) }));
+    co.think = B.time;
   }
 
   // ---------- per-player view (fog applied) ----------
@@ -478,22 +765,28 @@
       t: Math.round(B.time * 10) / 10, sc: B.score.map(Math.floor), pa: B.paused ? 1 : 0,
       z: B.zones.map(z => [z.owner, z.contested ? 1 : 0, z.capTeam, r(z.cap * 10)]),
       sq, gh,
-      pl: B.platoons.filter(p => p.team === team).map(p => [p.id, r(p.x), r(p.y), r(p.think)]),
+      pl: B.platoons.filter(p => p.team === team).map(p => [p.id, r(p.x), r(p.y), r(p.think), p.parent, p.squads.reduce((a, i) => a + B.squads[i].alive, 0), p.lastRep == null ? -1 : p.lastRep, B.time - (p.repAt || -99) < 12 ? 1 : 0, p.n]),
       tk: co.tasks.map(tk), ov: Object.keys(co.over).map(p => [+p, ...tk(co.over[p])]),
       pe: co.pending.filter(m => m.a === 'add').map(m => [m.p, ...tk(m)]),
-      ev: B.events.filter(e => e.team === team && B.time - e.t < 8).slice(-6).map(e => [e.id, e.k, e.x, e.y, e.pl]),
-      end: B.over ? [B.winner, B.why] : 0,
+      ev: B.events.filter(e => e.team === team && B.time - e.t < 10).slice(-8).map(e => [e.id, e.k, e.x, e.y, e.pl, e.s == null ? -1 : e.s, e.up ? 1 : 0, e.dec ? 1 : 0, e.tk == null ? -1 : e.tk, e.rsv ? 1 : 0, Math.round(B.time - e.t)]),
+      ft: B.squads.filter(s => s.alive > 0 && s.firing && (s.team === team || s.vis || B.over)).map(s => [Math.round(s.x / 10), Math.round(s.y / 10), s.team]),
+      end: B.over ? [B.winner, B.why] : 0, sz: B.size, nb: B.map.nb, lim: [SZ[B.size].time, SZ[B.size].goal],
+      un: B.units.filter(u => u.team === team && u.lv > 1).map(u => [u.id, u.lv, u.parent, r(u.x), r(u.y), unitAlive(B, u), unitFull(B, u), u.lastRep, B.time - u.repAt < 12 ? 1 : 0,
+        u.tasks.map(k => [k.s, k.k === 'reserve' ? 3 : KINDS.indexOf(k.k), k.h]), u.kids]),
       al: [0, 1].map(t => (t === team || B.over) ? B.squads.filter(s => s.team === t).reduce((a, s) => a + s.alive, 0) : -1),
     };
   }
   function brains(B, team) {
     const f = (top) => top.map(o => [Math.round(o.sc * 100), o.g]);
+    const units = {};
+    for (const u of B.units) if (u.team === team && u.lv > 1) units[u.id] = { lv: u.lv, tk: u.tasks.map(t => [t.s, t.k, t.h]), purpose: u.purpose || '', top: f(u.top || []) };
     return {
+      units,
       co: f(B.co[team].top),
       pl: B.platoons.filter(p => p.team === team).map(p => ({ id: p.id, tk: p.tasks.map(t => [t.s, t.k, t.h]), top: f(p.top), gh: p.ghosts })),
     };
   }
   function save(B) { const { map, rng, ...rest } = B; return JSON.stringify(rest); }
-  function load(str) { const B = JSON.parse(str); B.map = DL.MapGen.generate(B.seed); B.rng = new DL.RNG(B.seed + '|' + B.tick); return B; }
-  DL.Sim = { save, load, P, KINDS, ROLES, STATES, REPORTS, create, step, order, snapshot, brains };
+  function load(str) { const B = JSON.parse(str); B.map = DL.MapGen.generate(B.seed, B.size || 0); if (!B.units) { B.units = []; } B.rng = new DL.RNG(B.seed + '|' + B.tick); return B; }
+  DL.Sim = { save, load, P, SZ, LVL, KINDS, ROLES, STATES, REPORTS, create, step, order, snapshot, brains };
 })();
