@@ -104,6 +104,7 @@
       score -= (opt.backPen || 0) * back / n; // going straight back to the last assignment is costly
       if (opt.wantRes && rc) score += opt.wantRes;
       if (opt.mass) score += opt.mass * (n - cnt.filter(Boolean).length) / n;
+      if (opt.tb) for (let i = 0; i < n; i++) { const a = cur[i]; if (a !== RES && opt.tb[a]) score += opt.tb[a] / n; } // officer personality
       out.push({ a: cur.slice(), extra, more, score, f, same: keep === n, sig: cnt.join(',') + '|' + rc });
     }
     (function rec(i) {

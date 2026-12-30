@@ -221,6 +221,17 @@
       else co.tasks = co.tasks.filter(t => t.s !== m.s);
     }
     co.next = B.time; co.fresh = true;
+    const osig = JSON.stringify([co.tasks.map(q => [q.s, q.k]), co.over]);
+    if (osig !== co.osig) {
+      const prev = co.osig ? JSON.parse(co.osig) : [[], {}];
+      const now = JSON.parse(osig);
+      const ps = new Set(prev[0].map(q => q[0]));
+      co.ochg = co.ochg || {};
+      for (const q of now[0]) if (!ps.has(q[0])) co.ochg[q[0]] = B.time;
+      for (const q of prev[0]) if (!now[0].some(n => n[0] === q[0])) co.ochg[q[0]] = B.time;
+      for (const id in now[1]) if (JSON.stringify(now[1][id]) !== JSON.stringify(prev[1][id])) co.ochg['p' + id] = B.time;
+      co.osig = osig; co.orderChg = B.time;
+    }
   }
 
   function threatAt(B, team, x, y, r) {
@@ -442,6 +453,10 @@
     }
     let list = u.tasks, hasPlayer = false;
     if (isTop && !u.ai) { hasPlayer = list.length > 0; list = list.concat(standing(B, u, free)); }
+    // bridges a subordinate chose to exploit stay on this officer's list while the call holds
+    for (const k of kids) if (k.callRs === 1 && (B.time < (k.holdUntil || 0) || callStillGood(B, k)) && !list.some(q => q.s === k.callS) && B.map.spots[k.callS]) {
+      if (!(!top.ai && top.ochg && (top.ochg[k.callS] || 0) > (k.callAtT || 0))) list = list.concat([{ s: k.callS, k: 'take', h: 0, x: 1 }]);
+    }
     
     if (!list.length || !free.length) { for (const k of free) giveU(B, k, [], ''); u.top = []; u.fresh = false; return; }
     if (list.length === 1 && list[0].k === 'reserve') {
@@ -454,12 +469,12 @@
     const sig = list.map(q => q.s + (q.h ? 'h' : '') + (q.k === 'screen' ? 'w' : '')).sort().join() + '|' + free.map(k => k.id).join();
     const changedSet = sig !== u.planSig;
     const cool = 30 + u.lv * 12;
-    const lock = !changedSet && !u.fresh && B.time - (u.planAt == null ? -999 : u.planAt) < cool;
+    const lock = !changedSet && !u.fresh && B.time - (u.planAt == null ? -999 : u.planAt) < cool * (0.8 + 0.4 * traitOf(B, u).steady);
     const allDef = isTop && !u.ai && !hasPlayer;
     const res = free.length > 2 && (isTop || u.lv > 2 || tasks.length > 1) ? { x: rs.x, y: rs.y, q: rs.q, reach: 70 * (u.lv - 1) } : null;
     const planTop = DL.Brain.plan(units, tasks, res, map.travel, {
       bundle: true, flip: t === 1, bundleMax: u.lv > 2 ? 3 : 2, bundlePen: u.lv > 2 ? 60 : 25, support: 45 * (u.lv - 1), slack: 0, retry: true,
-      margin: 0.08, backPen: 0.12, lock, wantRes: allDef ? 0.12 : 0,
+      margin: 0.08 * (0.75 + 0.5 * traitOf(B, u).steady), backPen: 0.12, lock, wantRes: allDef ? 0.12 : 0, tb: traitBias(B, u, tasks),
       maxCov: D && isTop ? D.maxCov : 0, mass: D ? D.mass : 0,
     });
     if (!planTop.length) return;
@@ -467,6 +482,13 @@
     if (!best.same) { u.planAt = B.time; u.think = B.time; }
     u.planSig = sig; u.fresh = false;
     free.forEach((k, i) => {
+      // an officer that just made its own call keeps it for a while, unless the orders above changed
+      if (pendingTasks(k).length && (B.time < (k.holdUntil || 0) || callStillGood(B, k))) {
+        const q = pendingTasks(k)[0];
+        const qq = pendingTasks(k)[0];
+        const byPlayer = !top.ai && !!top.ochg && ((top.ochg[qq.s] || 0) > (k.callAtT || 0) || (top.ochg['p' + k.id] || 0) > (k.callAtT || 0));
+        if (!byPlayer && (q.k === 'reserve' || list.some(l => l.s === q.s) || k.callRs === 1 || k.callRs === 3)) return;
+      }
       const a = best.a[i];
       if (a < 0) return giveU(B, k, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
       let out = [tasks[a].src];
@@ -613,8 +635,8 @@
       const nth = best.a.slice(0, i).filter(v => v === a).length;
       let tx = T.x, ty = T.y;
       if (nth) { const p = B.map.clear(tx - dir(pl.team) * 45, ty + (nth % 2 ? 55 : -55) * dir(pl.team)); tx = p.x; ty = p.y; }
-      if (s.key !== T.key || dist(s.tx, s.ty, tx, ty) > (T.key === 'R' ? 150 : 90)) {
-        changed = true;
+      if (s.key !== T.key || dist(s.bx == null ? s.tx : s.bx, s.by == null ? s.ty : s.by, tx, ty) > (T.key === 'R' ? 150 : 90)) {
+        changed = true; s.bx = tx; s.by = ty;
         if (s.key !== T.key) s.old = s.key;
         s.key = T.key; s.role = T.role; s.tx = tx; s.ty = ty; s.spot = T.spot;
         s.fx = T.fx || 0; s.fy = T.fy || 0; s.stage = T.role === 'flank' && dist(s.x, s.y, T.fx, T.fy) < dist(tx, ty, T.fx, T.fy) ? 1 : 0; s.arrived = false; s.goal = null;
@@ -718,7 +740,7 @@
     if (!e && B.time - s.seen > 20) { s.rest += dt; if (s.rest > 30 && s.alive < s.n0) { s.alive++; s.rest = 0; } } else s.rest = 0;
 
     const gd = dist(s.x, s.y, s.tx, s.ty);
-    const inRange = e && ed < range;
+    const inRange = e && ed < range + ((s.state === 'Assault' || s.state === 'Suppress') ? 30 : 0); // sticky range: no Move<->fire flicker at the edge
     let ns;
     if (s.morale < 0.3 && B.time > s.fbUntil + 15) {
       s.fbUntil = B.time + 14;
@@ -834,7 +856,10 @@
       if (B.size) deliverDown(B, pl);
       const sqs = live(B, pl);
       if (!sqs.length) continue;
-      if (B.time >= pl.next) platoonThink(B, pl);
+      if (B.time >= pl.next) {
+      const held = (B.time < (pl.holdUntil || 0) || callStillGood(B, pl)) && pl.tasks.length && !(!B.co[pl.team].ai && B.co[pl.team].ochg && (B.co[pl.team].ochg[pl.tasks[0].s] || 0) > (pl.callAtT || 0));
+      if (held && B.time < (pl.holdUntil || 0) + 240) pl.next = B.time + 6; else platoonThink(B, pl);
+    }
       const cx = sqs.reduce((a, s) => a + s.x, 0) / sqs.length - dir(pl.team) * 90, cy = sqs.reduce((a, s) => a + s.y, 0) / sqs.length;
       const d = dist(pl.x, pl.y, cx, cy);
       if (d > 5) { const m = Math.min(d, 24 * dt); pl.x += (cx - pl.x) / d * m; pl.y += (cy - pl.y) / d * m; }
@@ -846,12 +871,273 @@
     const n = B.squads.length;
     for (let i = 0; i < n; i++) squad(B, B.squads[B.tick % 2 ? i : n - 1 - i], dt);
     zones(B, dt);
+    if (B.tick % 5 === 0) formation(B);
+    if (B.tick % 20 === 7) { officers(B); track(B); }
     const goal = SZ[B.size].goal;
     for (const t of [0, 1]) {
       if (B.score[t] >= goal) return end(B, t, 'goal');
       if (!B.squads.some(s => s.team === t && s.alive > 0)) return end(B, 1 - t, 'wipe');
     }
     if (B.time >= SZ[B.size].time) { const a = Math.floor(B.score[0]), b = Math.floor(B.score[1]); end(B, a === b ? -1 : a > b ? 0 : 1, 'time'); }
+  }
+
+
+  // ================= round 3: living officers =================
+  // traits: 0 Bold, 1 Careful, 2 Steady, 3 Clever
+  const TRAIT = [
+    { steady: 0.6, take: 0.05, hold: -0.02, risk: 0.5 },
+    { steady: 1.1, take: -0.03, hold: 0.04, risk: 1.6 },
+    { steady: 1.5, take: 0, hold: 0.02, risk: 1 },
+    { steady: 0.9, take: 0.02, hold: 0, risk: 1 },
+  ];
+  const genOf = (u) => u.gen || 0;
+  function traitIdx(B, u) { return DL.hashStr(B.seed + '|tr|' + u.id + '|' + genOf(u)) % 4; }
+  const traitOf = (B, u) => TRAIT[traitIdx(B, u)];
+  function traitBias(B, u, tasks) {
+    const ti = traitIdx(B, u), T = TRAIT[ti];
+    return tasks.map(q => {
+      const k = q.src || q;
+      let b = k.k === 'take' ? T.take : k.k === 'hold' ? T.hold : 0;
+      if (T.risk > 1 && q.threat > 1.5) b -= 0.03 * T.risk;
+      if (T.risk < 1 && k.k === 'take' && q.threat > 0.5) b += 0.02;
+      if (ti === 3 && k.s < B.map.nb && B.zones[k.s].owner === -1 && !B.zones[k.s].contested && q.threat < 0.6) b += 0.05;
+      return b;
+    });
+  }
+  function moment(B, m) { B.mom = B.mom || []; B.mom.push(m); if (B.mom.length > 60) B.mom.shift(); }
+  function call(B, u, rs, spot) {
+    pushEv(B, { team: u.team, pl: u.id, k: 9, x: u.x, y: u.y, s: spot, rs, up: 1, gen: genOf(u) });
+    u.calls = (u.calls || 0) + 1;
+    if (rs === 0 || rs === 1) moment(B, [Math.round(B.time), rs === 0 ? 2 : 3, u.team, spot, u.id, genOf(u)]);
+    B.nCalls = B.nCalls || [0, 0, 0, 0, 0]; B.nCalls[rs]++;
+  }
+  const kidsLive = (B, u) => kidsOf(B, u).filter(k => unitAlive(B, k) > 0);
+  const frac = (B, u) => { const f = unitFull(B, u); return f ? unitAlive(B, u) / f : 0; };
+  const spotOf = (k) => { const q = pendingTasks(k)[0]; return q && q.k !== 'reserve' ? q.s : -1; };
+  const isReserve = (k) => { const q = pendingTasks(k)[0]; return !!q && q.k === 'reserve'; };
+  function forcedByPlayer(B, k) {
+    const top = B.co[k.team];
+    for (const pid of Object.keys(top.over)) { const p = +pid; if (p === k.id || isUnder(B, k, p) || isUnder(B, B.units[p], k.id)) return true; }
+    return false;
+  }
+  function enemyNear(B, t, s, r) {
+    let n = 0; const sp = B.map.spots[s];
+    for (const id in B.co[t].contacts) { const c = B.co[t].contacts[id]; if (dist(c.x, c.y, sp.x, sp.y) < r) n += c.n; }
+    return n;
+  }
+  function ownNear(B, t, s, r) { let n = 0; const sp = B.map.spots[s]; for (const q of B.squads) if (q.team === t && q.alive > 0 && dist(q.x, q.y, sp.x, sp.y) < r) n += q.alive; return n; }
+  function tiredTick(B) {
+    for (const s of B.squads) {
+      if (s.alive <= 0) continue;
+      if (B.time - s.seen < 6) s.fight = (s.fight || 0) + 2; else s.fight = Math.max(0, (s.fight || 0) - 1.2);
+    }
+  }
+  function unitTired(B, u) {
+    let f = 0, n = 0;
+    const walk = (x) => { if (x.lv === 1) { for (const i of x.squads) { const s = B.squads[i]; if (s.alive > 0) { f += s.fight || 0; n++; } } } else for (const k of kidsOf(B, x)) walk(k); };
+    walk(u);
+    return n ? f / n : 0;
+  }
+  function officers(B) {
+    tiredTick(B);
+    const pars = new Set();
+    for (const u of B.units) {
+      if (u.parent < 0) { topCalls(B, u); continue; }
+      const f = frac(B, u);
+      if (f > 0.6) { u.wasStrong = true; u.regrouped = false; }
+      const broken = (u.lv >= 2 || B.size === 0) && (f === 0 || (u.wasStrong && f < 0.3));
+      if (broken && !u.broken) {
+        u.broken = true; u.wasStrong = false; u.gen = genOf(u) + 1;
+        pushEv(B, { team: u.team, pl: u.id, k: 10, x: u.x, y: u.y, s: nearestSpot(B, u.x, u.y), up: 1, gen: u.gen });
+        moment(B, [Math.round(B.time), 4, u.team, -1, u.id, u.gen]);
+      } else if (u.broken && f > 0.45) u.broken = false;
+      if (u.lv >= 2) u.tired = unitTired(B, u) > 70 ? 1 : 0;
+      if (u.lv >= 1 && u.lv >= 1) pars.add(u.parent);
+    }
+    if (B.time < 60) return;
+    for (const pid of pars) { const par = B.units[pid]; if (par.lv >= 2 && par !== B.co[par.team]) initiative(B, par); }
+    // company games: platoon leaders answer to the top, so the top's AI side lets them adapt too
+    for (const co of B.co) if (co.lv === 2) initiative(B, co);
+  }
+  function topCalls(B, co) {
+    if (!co.ai || B.time < 90 || B.time < (co.callNext || 0)) return;
+    const t = co.team, nb = B.map.nb;
+    for (let s = 0; s < nb; s++) {
+      const z = B.zones[s];
+      if (co.tasks.some(q => q.s === s)) continue;
+      if (co.dropped && co.dropped[s] != null && B.time - co.dropped[s] < 150) continue;
+      const en = enemyNear(B, t, s, 380), own = ownNear(B, t, s, 380);
+      const open = z.owner === -1 && !z.contested && en < 3;
+      const weak = z.owner === 1 - t && en < 4 && own === 0;
+      if (!open && !weak) continue;
+      const kids = kidsLive(B, co);
+      const spare = kids.some(k => isReserve(k)) || kids.some(k => { const q = spotOf(k); return q >= 0 && B.zones[q].owner === t && !B.zones[q].contested && enemyNear(B, t, q, 380) < 2 && frac(B, k) > 0.6; });
+      if (!spare || co.tasks.length >= SZ[B.size].maxTasks) continue;
+      co.tasks.push({ s, k: 'take', h: 0 });
+      co.next = B.time; co.fresh = true; co.callNext = B.time + 120;
+      const who = kids.find(k => isReserve(k)) || co;
+      call(B, who, open ? 1 : 0, s);
+      return;
+    }
+  }
+  function initiative(B, par) {
+    if (B.time < (par.initNext || 0)) return;
+    const t = par.team, kids = kidsLive(B, par).filter(k => !forcedByPlayer(B, k));
+    if (kids.length < 2) return;
+    const done = (k, wait) => { par.initNext = B.time + (wait || 70); k.callNext = B.time + 100; k.holdUntil = B.time + 110; k.callAtT = B.time; par.holdPlanUntil = B.time + 45; };
+    const quiet = (h) => { const q = spotOf(h); return q >= 0 && B.zones[q].owner === t && !B.zones[q].contested && enemyNear(B, t, q, 380) < 2; };
+    // 1. regroup: a shattered child pulls back
+    for (const k of kids) {
+      if (isReserve(k) || B.time < (k.callNext || 0) || spotOf(k) < 0) continue;
+      const f = frac(B, k), ti = traitIdx(B, k), lim = 0.22 + (ti === 1 ? 0.06 : ti === 0 ? -0.05 : 0);
+      if (f > 0 && f < lim && !k.regrouped) {
+        k.regrouped = true;
+        const rs = reserveSpot(B, t, [{ x: k.x, y: k.y }]);
+        if (!rs) continue;
+        const s0 = spotOf(k);
+        giveU(B, k, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
+        k.callRs = 2; call(B, k, 2, s0); done(k, 60); return;
+      }
+    }
+    // 2. reinforce a neighbor calling for help or badly outnumbered
+    for (const k of kids) {
+      const s = spotOf(k); if (s < 0) continue;
+      const help = (k.lastRep === 4 && B.time - (k.repAt || -99) < 40) || (B.zones[s].contested && enemyNear(B, t, s, 380) > ownNear(B, t, s, 380) * 1.4 + 3);
+      if (!help) continue;
+      const helper = kids.filter(h => h !== k && B.time >= (h.callNext || 0) && frac(B, h) > 0.55 && (isReserve(h) || (false && quiet(h) && spotOf(h) !== s)))
+        .sort((a, b) => (isReserve(b) - isReserve(a)) || dist(a.x, a.y, k.x, k.y) - dist(b.x, b.y, k.x, k.y))[0];
+      if (!helper) continue;
+      if (traitIdx(B, helper) === 1 && !isReserve(helper) && enemyNear(B, t, s, 380) > ownNear(B, t, s, 380) * 2.5) continue;
+      giveU(B, helper, [{ s, k: B.zones[s].owner === t ? 'hold' : 'take', h: 1 }], 'help');
+      helper.callRs = 3; helper.callS = s; call(B, helper, 3, s); done(helper); return;
+    }
+    // 3. counterattack: enemy at a bridge we hold is weakened
+    for (const k of kids) {
+      const s = spotOf(k); if (s < 0 || s >= B.map.nb || B.time < (k.callNext || 0)) continue;
+      const z = B.zones[s], q = pendingTasks(k)[0];
+      k.peak = Math.max((k.peak || 0) * 0.97, enemyNear(B, t, s, 420));
+      if (z.owner !== t || z.contested || !q || q.k === 'take') continue;
+      const en = enemyNear(B, t, s, 420), own = ownNear(B, t, s, 420);
+      const bold = traitIdx(B, k) === 0;
+      if (k.peak >= 6 && en < k.peak * 0.45 && own > en * (bold ? 1.2 : 1.8) && frac(B, k) > 0.55) {
+        giveU(B, k, [{ s, k: 'take', h: q.h }], 'take');
+        k.peak = 0; k.callRs = 0; k.callS = s; call(B, k, 0, s); done(k); return;
+      }
+    }
+    // 4. exploit an open bridge next door
+    for (const k of kids) {
+      if (B.time < (k.callNext || 0) || frac(B, k) < 0.6) continue;
+      const s = spotOf(k);
+      if (!(isReserve(k) || (s >= 0 && quiet(k)))) continue;
+      const reach = traitIdx(B, k) === 3 ? 1400 : 900;
+      let best = -1, bd = reach;
+      for (let b = 0; b < B.map.nb; b++) {
+        const z = B.zones[b];
+        if (z.owner !== -1 || z.contested || enemyNear(B, t, b, 380) >= 3) continue;
+        if (kids.some(h => spotOf(h) === b)) continue;
+        if (B.squads.some(q => q.team === t && q.alive > 0 && q.spot === b && Math.hypot(q.x - B.map.spots[b].x, q.y - B.map.spots[b].y) < 500)) continue;
+        if (B.units.some(q => q.team === t && q.callRs === 1 && q.callS === b && B.time < (q.holdUntil || 0))) continue;
+        const top = B.co[t];
+        const wanted = par.tasks.concat(par === top ? (top.defs || []) : []).some(q => q.s === b) || top.tasks.some(q => q.s === b);
+        if (!wanted) continue;
+        const d = dist(k.x, k.y, B.map.spots[b].x, B.map.spots[b].y);
+        if (d < bd) { bd = d; best = b; }
+      }
+      if (best < 0) continue;
+      giveU(B, k, [{ s: best, k: 'take', h: 0 }], 'take');
+      k.callRs = 1; k.callS = best; call(B, k, 1, best); done(k); return;
+    }
+    // 5. rotate tired units with a rested reserve
+    for (const k of kids) {
+      if (B.time < (k.callNext || 0) || isReserve(k) || spotOf(k) < 0) continue;
+      const ks = spotOf(k);
+      if (B.zones[ks].contested && enemyNear(B, t, ks, 380) > ownNear(B, t, ks, 380)) continue; // never rotate while losing the fight
+      if (unitTired(B, k) < 70) continue;
+      const rested = (h) => unitTired(B, h) < 45 && frac(B, h) > 0.7 && B.time >= (h.callNext || 0);
+      let rest = kids.find(h => h !== k && isReserve(h) && rested(h));
+      if (!rest) rest = kids.find(h => h !== k && quiet(h) && rested(h) && unitTired(B, h) + 30 < unitTired(B, k));
+      if (!rest) continue;
+      const swap = !isReserve(rest);
+      const kt = pendingTasks(k).map(copyT), rsv = pendingTasks(rest).map(copyT), s = ks;
+      giveU(B, rest, kt, kt[0].k);
+      if (swap) giveU(B, k, rsv, rsv[0].k); else giveU(B, k, rsv, 'reserve');
+      const clear = (y) => { if (y.lv === 1) { for (const i of y.squads) B.squads[i].fight = 0; } else kidsOf(B, y).forEach(clear); };
+      clear(k); clear(rest);
+      k.callRs = 4; call(B, k, 4, s); done(k); return;
+    }
+  }
+
+
+  // after the commitment window, a call stays in force while its reason still holds
+  function callStillGood(B, k) {
+    if (k.callRs == null || B.time > (k.holdUntil || 0) + 240) return false;
+    const t = k.team, q = pendingTasks(k)[0];
+    if (!q) return false;
+    if (k.callRs === 2) return q.k === 'reserve' && frac(B, k) < 0.45;
+    if (k.callRs === 1) return q.s === k.callS && B.zones[q.s] && B.zones[q.s].owner !== t;
+    if (k.callRs === 0) return q.s === k.callS && q.k === 'take' && enemyNear(B, t, q.s, 420) < ownNear(B, t, q.s, 420) * 0.8;
+    if (k.callRs === 3) return q.s === k.callS && (B.zones[q.s].contested || enemyNear(B, t, q.s, 380) > 2);
+    if (k.callRs === 4) return q.k === 'reserve' && B.time < (k.holdUntil || 0) + 120;
+    return false;
+  }
+
+  // ---------- bridge formation: squads sharing a bridge spread along the bank ----------
+  function formation(B) {
+    const groups = {};
+    for (const s of B.squads) {
+      if (s.alive <= 0 || s.spot == null || s.spot < 0 || s.bx == null) continue;
+      if (!['hold', 'assault', 'suppress', 'screen', 'block'].includes(s.role)) continue;
+      if (s.state === 'Assault' || s.state === 'FallBack') continue;
+      const sp = B.map.spots[s.spot];
+      if (Math.hypot(s.bx - sp.x, s.by - sp.y) > 330) continue;
+      if (Math.hypot(s.x - sp.x, s.y - sp.y) > 380) continue;
+      (groups[s.team + ':' + s.spot] = groups[s.team + ':' + s.spot] || []).push(s);
+    }
+    for (const key in groups) {
+      const g = groups[key];
+      if (g.length < 2) { for (const s of g) if (s.fx0 != null) { s.tx = s.bx; s.ty = s.by; s.fx0 = null; } continue; }
+      const sp = B.map.spots[g[0].spot];
+      g.sort((a, b) => a.id - b.id);
+      const n = g.length, gap = Math.min(62, 520 / n);
+      g.forEach((s, i) => {
+        const off = (i - (n - 1) / 2) * gap;
+        const side = B.map.side(s.bx, s.by);
+        const back = (i % 2) * 44 * (side === s.team ? 1 : -1);
+        const p = B.map.clear(s.bx - dir(s.team) * back, sp.y + off + (s.by - sp.y) * 0.15);
+        if (Math.hypot(p.x - s.tx, p.y - s.ty) > 14) { s.tx = p.x; s.ty = p.y; }
+        s.fx0 = 1;
+      });
+    }
+  }
+
+  // ---------- key moments and best officer ----------
+  function track(B) {
+    B.zo = B.zo || B.zones.map(z => z.owner);
+    B.zones.forEach((z, i) => { if (i < B.map.nb && z.owner !== B.zo[i]) { if (z.owner >= 0) moment(B, [Math.round(B.time), z.owner === 0 ? 0 : 1, z.owner, i, -1, 0]); B.zo[i] = z.owner; } });
+    for (const u of B.units) {
+      if (u.lv < 1 || u.parent < 0) continue;
+      const s = spotOf(u);
+      if (s >= 0 && s < B.map.nb && B.zones[s].owner === u.team) u.credit = (u.credit || 0) + 2 * u.lv;
+    }
+  }
+  function bestOf(B, team) {
+    let best = null;
+    for (const u of B.units) if (u.team === team && u.lv >= 1 && u.parent >= 0 && (!best || (u.credit || 0) > (best.credit || 0))) best = u;
+    return best ? [best.id, genOf(best), Math.round(best.credit || 0)] : 0;
+  }
+  function frontLine(B, team, all) {
+    const out = [];
+    for (let i = 0; i < B.map.nb; i++) {
+      const sp = B.map.spots[i]; let a = 0, b = 0, fire = 0;
+      for (const s of B.squads) {
+        if (s.alive <= 0 || Math.hypot(s.x - sp.x, s.y - sp.y) > 420) continue;
+        if (s.team !== team && !s.vis && !B.over && !all) continue;
+        if (s.team === team) a += s.alive; else b += s.alive;
+        if (s.firing) fire++;
+      }
+      out.push([a, b, fire]);
+    }
+    return out;
   }
 
   // ---------- per-player view (fog applied) ----------
@@ -878,13 +1164,18 @@
       pl: B.platoons.filter(p => p.team === team).map(p => [p.id, r(p.x), r(p.y), r(p.think), p.parent, p.squads.reduce((a, i) => a + B.squads[i].alive, 0), p.lastRep == null ? -1 : p.lastRep, B.time - (p.repAt || -99) < 12 ? 1 : 0, p.n, p.tasks.map(uk)]),
       tk: co.tasks.map(tk), ov: Object.keys(co.over).map(p => [+p, ...tk(co.over[p])]),
       pe: co.pending.filter(m => m.a === 'add').map(m => [m.p, ...tk(m)]),
-      ev: B.events.filter(e => e.team === team && B.time - e.t < 10).slice(-10).map(e => [e.id, e.k, e.x, e.y, e.pl, e.s == null ? -1 : e.s, e.up ? 1 : 0, e.dec ? 1 : 0, e.tk == null ? -1 : e.tk, e.rsv ? 1 : 0, Math.round(B.time - e.t), e.c || 1, e.why || 0]),
+      ev: B.events.filter(e => e.team === team && B.time - e.t < 10).slice(-10).map(e => [e.id, e.k, e.x, e.y, e.pl, e.s == null ? -1 : e.s, e.up ? 1 : 0, e.dec ? 1 : 0, e.tk == null ? -1 : e.tk, e.rsv ? 1 : 0, Math.round(B.time - e.t), e.c || 1, e.why || 0, e.rs == null ? -1 : e.rs, e.gen || 0]),
       ft: B.squads.filter(s => s.alive > 0 && s.firing && (s.team === team || s.vis || B.over || all)).map(s => [Math.round(s.x / 10), Math.round(s.y / 10), s.team]),
       end: B.over ? [B.winner, B.why] : 0, sz: B.size, nb: B.map.nb, lim: [SZ[B.size].time, SZ[B.size].goal],
       un: B.units.filter(u => u.team === team && u.lv > 1).map(u => [u.id, u.lv, u.parent, r(u.x), r(u.y), unitAlive(B, u), unitFull(B, u), u.lastRep, B.time - u.repAt < 12 ? 1 : 0,
         (u === co ? co.tasks.concat(co.defs || []) : u.tasks).map(uk), u.kids]),
       df: (co.defs || []).map(tk),
       sg: co.sug ? [co.sug.lead, co.sug.why, co.sug.list.map(tk)] : 0,
+      oc: B.units.filter(u => u.team === team || B.over || all).map(u => [u.id, genOf(u), traitIdx(B, u), u.tired ? 1 : 0]),
+      mom: (B.mom || []).slice(-40), bs: bestOf(B, team),
+      cas: [0, 1].map(t => [B.squads.filter(q => q.team === t).reduce((a, q) => a + q.n0, 0), B.squads.filter(q => q.team === t).reduce((a, q) => a + q.alive, 0)]),
+      cs: B.squads.filter(s => s.alive <= 0 && s.diedAt != null && B.time - s.diedAt < 4 && (s.team === team || s.vis0 || B.over || all)).map(s => [r(s.x), r(s.y), s.team, Math.round((B.time - s.diedAt) * 10)]),
+      fl: frontLine(B, team, all),
       al: [0, 1].map(t => (t === team || B.over) ? B.squads.filter(s => s.team === t).reduce((a, s) => a + s.alive, 0) : -1),
     };
   }

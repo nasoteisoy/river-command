@@ -124,7 +124,12 @@
     const P = DL.Sim.P, snap = S.snap;
     const squads = Object.values(S.sq);
     const fit = V.rot ? Math.min(V.w / map.h, (V.h - 170) / map.w) : Math.min(V.w / map.w, V.h / map.h), zr = z / fit; // zoom relative to fit-map
-    const symbols = zr < 1.7 && (snap.sz || 0) > 0;
+    const big = (snap.sz || 0) > 0;
+    // big maps: far = symbols, mid = dots and symbols crossfade, close = dots
+    const symA = !big ? 0 : zr < 1.25 ? 1 : zr > 1.95 ? 0 : 1 - (zr - 1.25) / 0.7;
+    const dotA = !big ? 1 : zr < 1.25 ? 0 : zr > 1.95 ? 1 : (zr - 1.25) / 0.7;
+    const symbols = symA > 0.02;
+    S.symA = symA; S.dotA = dotA; S.zr = zr;
     // far out on a big map: hide minor spots unless they matter right now
     const far = (snap.sz || 0) > 0 && (zr < 1.7 || z < 0.16);
     const marked = new Set([...snap.tk.map(t => t[0]), ...snap.ov.map(t => t[1]), ...snap.pe.map(t => t[1])]);
@@ -167,19 +172,34 @@
       }
     }
 
+    // control tint: each bridge paints its stretch of river bank in the owner's colour
+    if (big) {
+      const nb = snap.nb || 3;
+      for (let i = 0; i < nb; i++) {
+        const zz = snap.z[i], sp = map.spots[i];
+        if (zz[0] < 0 && !zz[1]) continue;
+        const y0 = i === 0 ? 0 : (map.spots[i - 1].y + sp.y) / 2, y1 = i === nb - 1 ? map.h : (map.spots[i + 1].y + sp.y) / 2;
+        const col = zz[1] ? '250,204,21' : zz[0] ? '239,68,68' : '59,130,246';
+        const pulse = zz[1] ? 0.16 + 0.12 * Math.sin(now / 220 + i) : 0.14;
+        const g = c.createLinearGradient(sp.x - 520, 0, sp.x + 520, 0);
+        g.addColorStop(0, 'rgba(' + col + ',0)'); g.addColorStop(0.5, 'rgba(' + col + ',' + pulse + ')'); g.addColorStop(1, 'rgba(' + col + ',0)');
+        c.fillStyle = g; c.fillRect(sp.x - 520, y0, 1040, y1 - y0);
+      }
+    }
     // tracers
-    c.lineWidth = 1.5 / z;
+    c.lineWidth = (symbols ? 2.2 : 1.5) / z;
     for (const s of squads) {
       const e = S.sq[s.tgt];
       if (!e || snap.pa || snap.end) continue;
-      if (Math.sin(now / 70 + s.id * 7.1) < 0.55) continue;
+      if (Math.sin(now / 70 + s.id * 7.1) < (symbols ? 0.2 : 0.55)) continue;
       const j = Math.sin(now / 130 + s.id) * 14;
       c.strokeStyle = 'rgba(255,245,170,0.85)';
       c.beginPath(); c.moveTo(s.x + j, s.y - j); c.lineTo(e.x - j, e.y + j); c.stroke();
     }
     // dots (hidden when zoomed out on big battles: unit symbols instead)
     const spread = Math.max(1, 0.45 / z), rad = Math.max(6, 2.2 / z);
-    for (const s of symbols ? [] : squads) {
+    c.globalAlpha = dotA;
+    for (const s of dotA < 0.02 ? [] : squads) {
       const fx = Math.cos(s.face), fy = Math.sin(s.face);
       for (let d = 0; d < s.n; d++) {
         const lx = (Math.floor(d / 4) - 0.5) * 16 * spread, ly = ((d % 4) - 1.5) * 15 * spread + (d % 2) * 4;
@@ -188,11 +208,21 @@
         c.fillStyle = TEAM[s.team]; c.fill(); c.lineWidth = 1.2 / z; c.strokeStyle = S.sel === s.pl ? '#fde047' : '#fff'; c.stroke();
       }
     }
-    if (symbols) {
+    c.globalAlpha = 1;
+    if (symbols && dotA < 0.02) {
       // faint squad dots under the symbols keep the map alive
-      for (const s of squads) { c.fillStyle = TEAM[s.team]; c.globalAlpha = 0.75; c.fillRect(s.x - 1.6 / z, s.y - 1.6 / z, 3.2 / z, 3.2 / z); }
+      for (const s of squads) { c.fillStyle = TEAM[s.team]; c.globalAlpha = 0.8; c.fillRect(s.x - 1.8 / z, s.y - 1.8 / z, 3.6 / z, 3.6 / z); }
       c.globalAlpha = 1;
     }
+    // casualty puffs: a fading smoke ring where a squad was wiped out
+    for (const q of snap.cs || []) {
+      const age = q[3] / 10;
+      c.globalAlpha = Math.max(0, 0.7 - age * 0.17);
+      c.beginPath(); c.arc(q[0], q[1], 14 + age * 16, 0, 6.283);
+      c.fillStyle = q[2] ? 'rgba(120,40,40,0.55)' : 'rgba(40,60,120,0.55)'; c.fill();
+      c.lineWidth = 3; c.strokeStyle = '#e5e7eb'; c.stroke();
+    }
+    c.globalAlpha = 1;
     c.restore();
     if (far) { drawFights(c, V, S, now); drawContested(c, V, S, now); }
 
@@ -251,14 +281,14 @@
     }
     if (symbols) drawSymbols(c, V, S, zr, taken);
     for (const f of later) f();
-    for (const s of symbols ? [] : squads) {
+    for (const s of dotA < 0.3 ? [] : squads) {
       if (s.team !== team) continue;
       const [x, y] = toScreen(V, s.x, s.y);
       const ic = s.pin ? '📌' : s.st === 4 ? '↩️' : ((!small && (!snap.sz || z > 0.6)) || S.sel === s.pl) && s.role ? ICON[DL.Sim.ROLES[s.role]] : '';
       if (ic) emoji(c, ic, x, y - 18 - (small ? 0 : 8), 14);
     }
     const placed = [];
-    const pls = symbols ? [] : snap.pl.slice().sort((a, b) => (b[0] === S.sel) - (a[0] === S.sel));
+    const pls = dotA < 0.3 ? [] : snap.pl.slice().sort((a, b) => (b[0] === S.sel) - (a[0] === S.sel));
     for (const p of pls) {
       if (!(p[5] > 0) && !squads.some(s => s.pl === p[0])) continue;
       let [x, y] = toScreen(V, p[1], p[2]);
@@ -275,7 +305,7 @@
       if (cnt > 1) count(c, x + 11, y + 10, cnt);
       if (snap.t - p[3] < 1.6) emoji(c, '💭', x + 14, y - 12, 16);
     }
-    for (const e of symbols ? [] : S.pops) {
+    for (const e of dotA < 0.3 ? [] : S.pops) {
       const age = (now - e.at) / 1000;
       if (age > 3) continue;
       const [x, y] = toScreen(V, e.x, e.y);
@@ -320,6 +350,11 @@
     return best;
   }
   function drawSymbols(c, V, S, zr, taken) {
+    c.save(); c.globalAlpha = S.symA == null ? 1 : S.symA;
+    drawSymbolsIn(c, V, S, zr, taken);
+    c.restore();
+  }
+  function drawSymbolsIn(c, V, S, zr, taken) {
     const n = S.snap, team = V.team;
     const uns = n.un || [];
     const top = uns.find(u => u[2] < 0);
@@ -402,8 +437,15 @@
       const [x, y] = toScreen(V, g.x, g.y);
       const ph = (now / 180 + g.x * 0.01) % 1;
       const R0 = 9 + Math.min(10, g.n * 1.2);
-      c.globalAlpha = 0.35 + 0.35 * Math.sin(now / 120 + g.y);
-      c.beginPath(); c.arc(x, y, R0 + ph * 10, 0, 6.283); c.strokeStyle = '#fb923c'; c.lineWidth = 3; c.stroke();
+      const glow = c.createRadialGradient(x, y, 2, x, y, R0 * 3.2);
+      glow.addColorStop(0, 'rgba(255,170,40,' + (0.45 + 0.25 * Math.sin(now / 90 + g.x)) + ')');
+      glow.addColorStop(1, 'rgba(255,120,20,0)');
+      c.fillStyle = glow; c.beginPath(); c.arc(x, y, R0 * 3.2, 0, 6.283); c.fill();
+      c.globalAlpha = 0.45 + 0.4 * Math.sin(now / 120 + g.y);
+      c.beginPath(); c.arc(x, y, R0 + ph * 14, 0, 6.283); c.strokeStyle = '#fb923c'; c.lineWidth = 3; c.stroke();
+      // quick flashes
+      const fl = Math.sin(now / 60 + g.y * 0.3);
+      if (fl > 0.6) { c.globalAlpha = 0.9; c.beginPath(); c.arc(x + Math.sin(now / 37 + g.x) * R0 * 0.6, y + Math.cos(now / 41 + g.y) * R0 * 0.6, 4 + fl * 3, 0, 6.283); c.fillStyle = '#fff7cc'; c.fill(); }
       c.globalAlpha = 1;
       emoji(c, '💥', x, y, R0 + 6);
     }

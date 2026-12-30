@@ -7,7 +7,7 @@ button.on{border-color:#fde047;background:#4a4320;box-shadow:0 0 0 1px #fde047}
 button.primary{background:#2563eb;border-color:#60a5fa;font-weight:700}
 #cv{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
 .screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 30% 20%,#1e3a8a 0,transparent 50%),radial-gradient(circle at 75% 85%,#7f1d1d 0,transparent 50%),#141b24;z-index:20;overflow:auto;padding:12px}
-#endS{background:rgba(10,14,20,.72)}
+#endS{background:rgba(10,14,20,.86)}
 .card{width:min(380px,100%);display:flex;flex-direction:column;gap:10px;text-align:center;margin:auto}
 .card>div{display:flex;flex-direction:column;gap:10px}
 .logo{font-size:40px}
@@ -152,3 +152,9 @@ body.spec #bPause,body.spec #bAgain,body.spec #sheet .opts .muted{display:none}
   .chip{height:36px;font-size:15px}
 }
 .card>.namerow{flex-direction:row}
+
+/* round 3 */
+#zones span.fz{position:relative;display:inline-block;color:#fff;text-align:center}
+#zones span.fz i{position:absolute;right:-6px;top:-9px;font-style:normal;font-size:10px;animation:pulse 1s infinite}
+#eSum .sum{margin:4px auto 10px;font-size:16px;line-height:1.6;background:rgba(10,14,20,.6);border-radius:12px;padding:6px 10px;max-width:360px}
+#eSum .moms{display:flex;flex-wrap:wrap;gap:4px 10px;justify-content:center;font-size:14px;opacity:.9}

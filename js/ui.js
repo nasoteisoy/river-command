@@ -111,23 +111,33 @@
   }
   const NAMES = ['Lindqvist', 'Nakamura', 'Okafor', 'Reyes', 'Haddad', 'Kowalski', 'Moreau', 'Singh', 'Novak', 'Costa', 'Bauer', 'Tanaka', 'Mensah', 'Ivanov', 'Silva', 'Park', 'Dubois', 'Khan', 'Rossi', 'Andersen', 'Osei', 'Petrov', 'Fischer', 'Yamamoto', 'Garcia', 'Novotny', 'Larsen', 'Mwangi', 'Sato', 'Weber', 'Diallo', 'Horvat', 'Kim', 'Berg', 'Ali', 'Novakova', 'Schmidt', 'Lopez', 'Johansson', 'Adeyemi'];
   const RANK = { 1: 'Lt.', 2: 'Capt.', 3: 'Maj.', 4: 'Col.' };
-  function officerName(id) {
+  const ocOf = (id, gen) => { const n = G.S && G.S.snap; const o = n && (n.oc || []).find(q => q[0] === id); return o || [id, 0, 0, 0]; };
+  function officerName(id, gen) {
     const n = G.S && G.S.snap; if (!n) return '';
     const u = (n.un || []).find(q => q[0] === id);
     const lv = u ? u[1] : 1;
-    // unique within a side
+    if (gen == null) gen = ocOf(id)[1];
+    // unique within a side; a replacement officer gets a fresh name
     const base = (n.un && n.un[0] ? n.un[0][0] : 0), off = DL.hashStr((V.map ? V.map.seed : '') + '|' + V.team) % NAMES.length;
-    return RANK[lv] + ' ' + NAMES[(off + (id - base)) % NAMES.length];
+    return RANK[lv] + ' ' + NAMES[(off + (id - base) + gen * 17) % NAMES.length];
   }
+  const TRAIT_ICON = ['🔥', '🧊', '🪨', '🦊'];
+  const traitIcon = (id) => TRAIT_ICON[ocOf(id)[2] % 4];
   const CHIEFS = ['Hale', 'Vance', 'Ortiz', 'Brandt', 'Mercer', 'Duarte', 'Ibarra', 'Kessler'];
   const chiefName = () => 'Chief ' + CHIEFS[DL.hashStr((V.map ? V.map.seed : '') + '|chief' + V.team) % CHIEFS.length];
   function spotShort(i) { if (i < 0 || !V.map.spots[i]) return ''; const sp = V.map.spots[i]; return sp.kind === 'bridge' ? '🌉' + (i + 1) : R.SPOT[sp.kind]; }
   const PRI = [1, 0, 2, 3, 5, 6, 4, 5, 5];
+  const CALL_ICON = ['⚡', '🚪', '↩️', '🆘', '🔄'];
   const phoneUI = () => V.w <= 640 || V.h <= 500;
   function feed(e) {
     const S = G.S, n = S.snap, k = e[1], who = e[4], sp = e[5];
     if (k === 8 && (sp < 0 || sp >= (n.nb || 3))) return;
     if (k === 0 && !e[7]) return;
+    if (k === 9 || k === 10) {
+      const key = 'c' + e[0];
+      S.queue.push({ key, e, c: 1, who: [who], master: true, pri: k === 10 ? 7 : 8, at: performance.now() });
+      return;
+    }
     if (e[7] && !e[9] && e[8] < 0) return;
     const top = (n.un || []).find(u => u[2] < 0);
     const u = (n.un || []).find(q => q[0] === who);
@@ -151,9 +161,13 @@
   const f2 = (ex, e) => ex.e[5] !== e[5] ? ex.c + (e[11] || 1) : Math.max(ex.c, e[11] || 1);
   function paintFeed(f) {
     const e = f.e, k = e[1], who = e[4], at = spotShort(e[5]);
-    const nm = who >= 0 ? '<b class="nm">' + officerName(who) + '</b> ' : '';
+    const gen = e[14] || 0;
+    const nm = who >= 0 ? '<b class="nm">' + officerName(who, k === 10 ? gen : undefined) + '</b>' + (k >= 9 || who >= 0 ? traitIcon(who) : '') + ' ' : '';
     let txt;
-    if (e[7]) txt = nm + (e[9] ? '🪑 Reserve' : R.ICON[K[e[8]]] + ' ' + NAME[K[e[8]]] + ' ' + at);
+    if (k === 9) txt = nm + CALL_ICON[e[13]] + ' ' + spotShort(e[5]);
+    else if (k === 10) txt = '🎖️ ' + nm + '👋';
+    if (k === 9 || k === 10) { /* set above */ }
+    else if (e[7]) txt = nm + (e[9] ? '🪑 Reserve' : R.ICON[K[e[8]]] + ' ' + NAME[K[e[8]]] + ' ' + at);
     else if (k === 5) txt = nm + "❌ " + (e[12] ? R.WHY[e[12]] + ' ' + WNAME[e[12]] : "Can't") + ' ' + at;
     else if (k === 8) { const z = G.S.snap.z[e[5]]; txt = (z && z[0] === V.team ? '🚩 Took ' : '⚠️ Lost ') + at; }
     else if (f.c > 1) txt = (e[6] ? nm + '· ' : '') + f.c + ' units ' + R.REP[k] + (at ? ' at ' + at : ' ' + RNAME[k]);
@@ -198,7 +212,11 @@
     for (const t of [0, 1]) { const el = $('s' + t); el.lastChild.textContent = n.sc[t]; el.firstChild.style.width = Math.min(100, n.sc[t] / (n.lim ? n.lim[1] : Sim.P.goal) * 100) + '%'; }
     const left = Math.max(0, Math.ceil((n.lim ? n.lim[0] : Sim.P.time) - n.t));
     $('clock').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
-    setHTML('zones', n.z.slice(0, n.nb || 3).map((z, i) => '<span style="background:' + (z[1] ? '#ca8a04' : z[0] < 0 ? '#64748b' : R.TEAM[z[0]]) + '">' + (i + 1) + '</span>').join(''));
+    setHTML('zones', n.z.slice(0, n.nb || 3).map((z, i) => {
+      const f = (n.fl || [])[i] || [0, 0, 0];
+      const hot = z[1] || f[2] > 0;
+      return '<span class="fz' + (hot ? ' hot' : '') + '" style="background:' + (z[1] ? '#ca8a04' : z[0] < 0 ? '#64748b' : R.TEAM[z[0]]) + '">' + (i + 1) + (hot ? '<i>⚔️</i>' : '') + '</span>';
+    }).join(''));
     $('bPause').textContent = n.pa ? '▶️' : '⏸️';
 
     let ch = n.tk.map((t, i) => '<div class="chip" data-s="' + t[0] + '" data-i="' + i + '">' + taskTxt(t[0], K[t[1]], t[2]) + '<button data-del="' + t[0] + '">✕</button></div>').join('');
@@ -314,7 +332,7 @@
     const hu = (S.snap.un || []).find(u => u[0] === S.sel);
     if (hu) {
       const b = (br.units && br.units[hu[0]]) || { tk: [], top: [] };
-      return sheet('<div class="sh">' + LICON[hu[1]] + ' ' + LNAME[hu[1]] + ' ' + R.unitLabel(S, hu[0]) + ' <small class="onm">' + officerName(hu[0]) + '</small> <span style="font-weight:400;font-size:15px">🪖' + hu[5] + '</span>' + x + '</div>' +
+      return sheet('<div class="sh">' + LICON[hu[1]] + ' ' + LNAME[hu[1]] + ' ' + R.unitLabel(S, hu[0]) + ' <small class="onm">' + officerName(hu[0]) + ' ' + traitIcon(hu[0]) + '</small> <span style="font-weight:400;font-size:15px">🪖' + hu[5] + '</span>' + x + '</div>' +
         '<div>📜 ' + (hu[9].length ? hu[9].map(t => taskTxt(t[0], kindOf(t[1]), t[2]) + ' ' + NAME[kindOf(t[1])] + (t[3] ? ' 🧭' : '')).join(' + ') : '📻 …') + (S.snap.ov.some(t => t[0] === hu[0]) ? ' 🔒' : '') + '</div>' +
         splitLine(b.top && b.top[0], hu) +
         bars(b.top) +
@@ -324,7 +342,7 @@
     const ov = S.snap.ov.find(t => t[0] === S.sel);
     const roles = {};
     for (const s of Object.values(S.sq)) if (s.pl === S.sel) { const r = Sim.ROLES[s.role]; roles[r] = (roles[r] || 0) + 1; }
-    sheet('<div class="sh">Platoon ' + R.unitLabel(S, S.sel) + ' <small class="onm">' + officerName(S.sel) + '</small> <span style="font-weight:400;font-size:15px">🪖' + alive(S.sel) + '</span>' + x + '</div>' +
+    sheet('<div class="sh">Platoon ' + R.unitLabel(S, S.sel) + ' <small class="onm">' + officerName(S.sel) + ' ' + traitIcon(S.sel) + '</small> <span style="font-weight:400;font-size:15px">🪖' + alive(S.sel) + '</span>' + x + '</div>' +
       '<div>📜 ' + (b.tk.length ? b.tk.map(t => taskTxt(t[0], t[1], t[2]) + ' ' + NAME[t[1]]).join(' + ') : '📻 …') + (ov ? ' 🔒' : '') + '</div>' +
       '<div style="font-size:14px">' + Object.keys(roles).map(r => roles[r] + '× ' + R.ICON[r] + ' ' + NAME[r]).join(' · ') + '</div>' +
       bars(b.top) +
@@ -355,7 +373,7 @@
       else if (p) { lv = 1; al = p[5]; full = 24; tk = p[9] || []; rep = p[7] && p[6] >= 0 ? R.REP[p[6]] : ''; kids = []; }
       else return '';
       const f = full ? al / full : 0;
-      let h = '<button class="trow' + (S.sel === id ? ' on' : '') + '" data-tu="' + id + '" style="padding-left:' + (6 + depth * 16) + 'px"><span class="tn">' + LICON[lv] + ' <b>' + (lv > 1 && u && u[2] < 0 ? '' : R.unitLabel(S, id)) + '</b> <small class="onm">' + (u && u[2] < 0 ? (G.mode === 'spec' ? '' : 'You') : officerName(id).split(' ').slice(1).join(' ')) + '</small></span>' +
+      let h = '<button class="trow' + (S.sel === id ? ' on' : '') + '" data-tu="' + id + '" style="padding-left:' + (6 + depth * 16) + 'px"><span class="tn">' + LICON[lv] + ' <b>' + (lv > 1 && u && u[2] < 0 ? '' : R.unitLabel(S, id)) + '</b> <small class="onm">' + (u && u[2] < 0 ? (G.mode === 'spec' ? '' : 'You') : officerName(id).split(' ').slice(1).join(' ')) + (u && u[2] < 0 ? '' : ' ' + traitIcon(id)) + (ocOf(id)[3] ? ' 😓' : '') + '</small></span>' +
         '<span class="hp"><i style="width:' + Math.round(f * 100) + '%"></i></span><span class="tt">' + (tk.length ? tk.map(t => t[1] === 3 ? '🪑' : (R.ICON[K[t[1]]] || '') + R.spotName(V.map, t[0]) + (t[2] ? '⭐' : '')).join('') : (al ? '📻' : '💀')) + '</span><span class="tr">' + rep + '</span></button>';
       if (lv > 1) for (const k of kids) h += row(k, depth + 1);
       return h;
@@ -385,6 +403,16 @@
     $('eTitle').textContent = w < 0 ? 'Draw' : G.mode === 'spec' ? (w ? 'Red' : 'Blue') + ' wins' : w === V.team ? 'You win!' : (G.mode === 'solo' ? 'AI wins' : (w ? 'Red' : 'Blue') + ' wins');
     $('eScore').innerHTML = '<span style="color:#60a5fa">🔵 ' + n.sc[0] + '</span> – <span style="color:#f87171">' + n.sc[1] + ' 🔴</span>';
     $('eWhy').textContent = ({ goal: 'Reached ' + (n.lim ? n.lim[1] : Sim.P.goal) + ' points', time: 'Time up', wipe: 'Army wiped out' }[n.end[1]] || '') + ' · 🪖 ' + n.al[0] + ' vs ' + n.al[1];
+    const cas = n.cas || [[0, 0], [0, 0]];
+    const mm = (n.mom || []).filter(m => m[1] !== 4 || m[2] === V.team).slice(-6);
+    const MI = ['🔵🚩', '🔴🚩', '⚡', '🚪', '🎖️'];
+    const fmt = (t) => Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+    let h = '<div class="sum">';
+    h += '<div>💀 🔵 ' + Math.max(0, cas[0][0] - cas[0][1]) + ' · 🔴 ' + Math.max(0, cas[1][0] - cas[1][1]) + '</div>';
+    if (n.bs) h += '<div>🏅 ' + officerName(n.bs[0], n.bs[1]) + ' ' + traitIcon(n.bs[0]) + '</div>';
+    if (mm.length) h += '<div class="moms">' + mm.map(m => '<span>' + fmt(m[0]) + ' ' + MI[m[1]] + (m[3] >= 0 ? ' 🌉' + (m[3] + 1) : '') + '</span>').join('') + '</div>';
+    h += '</div>';
+    $('eSum').innerHTML = h;
     $('endS').hidden = false;
   }
 
@@ -497,6 +525,19 @@
 
   // ---------- online ----------
   const G_ = (id, p) => 'games/' + id + (p ? '/' + p : '');
+  // ---------- seat tokens: a seat belongs to the device that holds its secret ----------
+  const IDLE_CLAIM = 5 * 60000;
+  const newTok = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join('');
+  const tokKey = (id, role) => 'rc-tok-' + id + '-' + role;
+  async function myTokHash(id, role) { const t = LS.get(tokKey(id, role)); return t ? Net.sha(id + '|tok|' + t) : ''; }
+  async function seatCheck(id, role, m, lb, pwOk) {
+    const stored = role === 'host' ? m.ht : m.gt;
+    if (!stored) return true; // older game without tokens
+    if ((await myTokHash(id, role)) === stored) return true;
+    if (pwOk) return true;
+    const seen = role === 'host' ? (lb.at || 0) : (lb.gs || 0);
+    return Date.now() - seen > IDLE_CLAIM;
+  }
   function leaveNet(quit) {
     const N = G.net; if (!N) return;
     G.net = null; N.off.forEach(f => f()); clearInterval(N.iv);
@@ -523,8 +564,10 @@
     const pw = $('gpw').value || '';
     try {
       const hash = pw ? await Net.sha(id + ':' + pw) : '';
+      const tok = newTok(); LS.set(tokKey(id, 'host'), tok);
+      const ht = await Net.sha(id + '|tok|' + tok);
       const size = pickSize;
-      await Net.req(G_(id), 'PUT', { meta: { host: Net.cid, hn: myName(), at: Date.now(), round: 0, size, name, lock: !!pw, pw: hash } });
+      await Net.req(G_(id), 'PUT', { meta: { host: Net.cid, hn: myName(), at: Date.now(), round: 0, size, name, lock: !!pw, pw: hash, ht } });
       await Net.req('lobby/' + id, 'PUT', { name, host: myName(), lock: !!pw, pw: hash, at: Date.now(), made: Date.now(), size, full: 0 });
       LS.set('rc-mine', { id, role: 'host', name });
       host(id, null, false);
@@ -637,28 +680,39 @@
       if (m.left && !m.guest) return msg('🚪 The host left');
       const lb = (await Net.req('lobby/' + id)) || {};
       const lock = m.lock || lb.lock, hash = m.pw || lb.pw;
+      let pwOk = false;
       if (lock) {
         if (!pw && $('lPw').hidden) { pwTarget = id; pane('lPw'); $('pwName').textContent = m.name || ''; $('jpw').value = ''; return; }
         const h = await Net.sha(id + ':' + (pw || ''));
         if (h !== hash) { msg('🔒 ✕'); $('jpw').classList.add('bad'); return; }
+        pwOk = true;
       }
       if (m.guest) {
         const seat = seatFor(m.hn, m.gn);
+        if (seat && !(await seatCheck(id, seat, m, lb, pwOk))) {
+          // someone else is sitting there on another device: watch instead
+          msg('🔒');
+          if (m.left) return msg('🚪 The host left');
+          return guest(id, true);
+        }
         if (seat === 'host') {
-          await Net.req(G_(id, 'meta'), 'PATCH', { host: Net.cid, left: 0 });
+          const tok = newTok(); LS.set(tokKey(id, 'host'), tok);
+          await Net.req(G_(id, 'meta'), 'PATCH', { host: Net.cid, left: 0, ht: await Net.sha(id + '|tok|' + tok) });
           LS.set('rc-mine', { id, role: 'host', name: m.name || '' }); stopList();
           return resumeOnline();
         }
         if (seat === 'guest') {
           if (m.left) return msg('🚪 The host left');
-          await Net.req(G_(id, 'meta/guest'), 'PUT', Net.cid);
+          const tok = newTok(); LS.set(tokKey(id, 'guest'), tok);
+          await Net.req(G_(id, 'meta'), 'PATCH', { guest: Net.cid, gt: await Net.sha(id + '|tok|' + tok) });
           LS.set('rc-mine', { id, role: 'guest', name: m.name || '' });
           return guest(id);
         }
         if (m.left) return msg('🚪 The host left');
         return guest(id, true);
       }
-      await Net.req(G_(id, 'meta'), 'PATCH', { guest: Net.cid, gn: myName() });
+      const gtok = newTok(); LS.set(tokKey(id, 'guest'), gtok);
+      await Net.req(G_(id, 'meta'), 'PATCH', { guest: Net.cid, gn: myName(), gt: await Net.sha(id + '|tok|' + gtok) });
       if ((await Net.req(G_(id, 'meta/guest'))) !== Net.cid) return msg('🚫 Game is full');
       Net.req('lobby/' + id, 'PATCH', { full: 1, guest: myName() }).catch(() => {});
       LS.set('rc-mine', { id, role: 'guest', name: m.name || '' });
@@ -670,7 +724,7 @@
     G.mode = spec ? 'spec' : 'guest'; G.B = null;
     stopList();
     pane('lWait'); $('waitSide').textContent = spec ? '👀 Watching' : '🔴 You are Red'; $('waitTxt').textContent = '⏳ Waiting for 🔵…';
-    const beat = () => Net.req(G_(id, spec ? 'w' : 'g'), 'PUT', Date.now()).catch(() => {});
+    const beat = () => { Net.req(G_(id, spec ? 'w' : 'g'), 'PUT', Date.now()).catch(() => {}); if (!spec) Net.req('lobby/' + id + '/gs', 'PUT', Date.now()).catch(() => {}); };
     beat();
     const sync = () => {
       const L = N.live, m = N.meta;
@@ -752,7 +806,7 @@
   };
   $('bPause').onclick = () => send({ a: 'pause', v: G.S.snap.pa ? 0 : 1 });
   $('bFit').onclick = fit;
-  $('bSpeed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : 1; $('bSpeed').textContent = G.speed + '×'; };
+  $('bSpeed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : G.speed === 4 ? 8 : 1; $('bSpeed').textContent = (G.speed > 1 ? '⏩ ' : '') + G.speed + '×'; };
   $('bQuit').onclick = () => { if (G.mode === 'solo' || G.mode === 'spec' || confirm('Leave this game?')) home(); };
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
