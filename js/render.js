@@ -110,6 +110,25 @@
   function emoji(c, s, x, y, size) { c.font = size + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#000'; c.fillText(s, x, y); }
   function badge(c, x, y, r, fill, stroke, lw) { c.beginPath(); c.arc(x, y, r, 0, 6.283); c.fillStyle = fill; c.fill(); if (stroke) { c.lineWidth = lw || 2; c.strokeStyle = stroke; c.stroke(); } }
 
+  // screen-space copy of terrain + home-bank tints, rebuilt only when the view changes
+  function terrainCache(c, V) {
+    const cv = c.canvas; if (!cv || !V.terrain) return null;
+    const key = [V.cam.x, V.cam.y, V.cam.z, V.rot, cv.width, cv.height, V.w, V.h, V.dpr].join(',');
+    let T = V.tcache;
+    if (T && T.key === key && T.src === V.terrain) return T.cv;
+    if (!T) T = V.tcache = { cv: document.createElement('canvas') };
+    if (T.cv.width !== cv.width || T.cv.height !== cv.height) { T.cv.width = cv.width; T.cv.height = cv.height; }
+    const t = T.cv.getContext('2d');
+    t.setTransform(1, 0, 0, 1, 0, 0);
+    t.fillStyle = '#1b2430'; t.fillRect(0, 0, T.cv.width, T.cv.height);
+    t.setTransform(c.getTransform());
+    t.drawImage(V.terrain, 0, 0, V.map.w, V.map.h);
+    t.fillStyle = 'rgba(59,130,246,0.18)'; t.fillRect(0, 0, 160, V.map.h);
+    t.fillStyle = 'rgba(239,68,68,0.18)'; t.fillRect(V.map.w - 160, 0, 160, V.map.h);
+    T.key = key; T.src = V.terrain;
+    return T.cv;
+  }
+
   function draw(c, V, S, now) {
     const { map, cam, team } = V, z = cam.z;
     c.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
@@ -118,9 +137,15 @@
     c.translate(V.w / 2, V.h / 2);
     if (V.rot === 1) c.rotate(-Math.PI / 2); else if (V.rot === 2) c.rotate(Math.PI / 2);
     c.scale(z, z); c.translate(-cam.x, -cam.y);
-    c.drawImage(V.terrain, 0, 0, map.w, map.h);
-    c.fillStyle = 'rgba(59,130,246,0.18)'; c.fillRect(0, 0, 160, map.h);
-    c.fillStyle = 'rgba(239,68,68,0.18)'; c.fillRect(map.w - 160, 0, 160, map.h);
+    // round 4: the terrain only changes when the camera moves, so keep a screen-sized copy
+    // and blit that instead of rescaling the big terrain image every frame
+    const tc = terrainCache(c, V);
+    if (tc) { c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(tc, 0, 0); c.restore(); }
+    else {
+      c.drawImage(V.terrain, 0, 0, map.w, map.h);
+      c.fillStyle = 'rgba(59,130,246,0.18)'; c.fillRect(0, 0, 160, map.h);
+      c.fillStyle = 'rgba(239,68,68,0.18)'; c.fillRect(map.w - 160, 0, 160, map.h);
+    }
     const P = DL.Sim.P, snap = S.snap;
     const squads = Object.values(S.sq);
     const fit = V.rot ? Math.min(V.w / map.h, (V.h - 170) / map.w) : Math.min(V.w / map.w, V.h / map.h), zr = z / fit; // zoom relative to fit-map
