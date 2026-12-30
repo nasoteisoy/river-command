@@ -332,7 +332,7 @@
   for (const id of ['sheet', 'chips', 'chief', 'setm', 'stats']) {
     $(id).addEventListener('pointerdown', () => { holdUntil = Infinity; }, true);
   }
-  const release = () => { if (holdUntil === Infinity) { holdUntil = performance.now() + 350; if (sheetDirty) { sheetDirty = false; setTimeout(() => { if (G.S && G.S.snap) hud(); }, 360); } } };
+  const release = () => { if (holdUntil === Infinity) { holdUntil = performance.now() + 60; if (sheetDirty) { sheetDirty = false; setTimeout(() => { if (G.S && G.S.snap) hud(); }, 80); } } };
   addEventListener('pointerup', release, true); addEventListener('pointercancel', release, true);
   const held = () => performance.now() < holdUntil;
   function sheet(html) { $('sheet').hidden = false; document.body.classList.add('sheetopen'); if (held() && $('sheet').innerHTML) { sheetDirty = true; return; } setHTML('sheet', html); }
@@ -342,6 +342,7 @@
     const S = G.S;
     S.who = typeof S.sel === 'number' && S.sel >= 0 && S.sel !== undefined ? S.sel : (S.pick === i ? S.who : -1);
     if (S.who >= 0 && !subs().includes(S.who)) S.who = -1;
+    if (S.who < 0 && !(typeof S.sel === 'number' && S.sel >= 0)) { const ov = S.snap.ov.find(t => t[1] === i); if (ov && !S.snap.tk.some(t => t[0] === i) && subs().includes(ov[0])) S.who = ov[0]; }
     const ex = S.snap.tk.find(t => t[0] === i);
     S.hi = ex ? ex[2] : 0; S.pick = i; S.sel = -1; S.choose = null; picker(); hud();
   }
@@ -558,10 +559,10 @@
     h += '</div>';
     setHTML('stats', h);
   }
-  function openStats() { $('setm').hidden = true; setTree(false); $('stats').hidden = false; G.S.keys.stats = ''; renderStats(); }
+  function openStats() { $('setm').hidden = true; setTree(false); close(); $('stats').hidden = false; G.S.keys.stats = ''; renderStats(); }
   $('bStats').onclick = () => { if ($('stats').hidden) openStats(); else $('stats').hidden = true; };
   $('stats').onclick = (e) => { if (e.target.closest('[data-sx]')) $('stats').hidden = true; };
-  $('bSet').onclick = () => { $('stats').hidden = true; $('setm').hidden = !$('setm').hidden; };
+  $('bSet').onclick = () => { $('stats').hidden = true; if ($('setm').hidden) { close(); setTree(false); } $('setm').hidden = !$('setm').hidden; };
   $('bSetX').onclick = () => { $('setm').hidden = true; };
   function showHint(force) {
     let seen = false; try { seen = !!localStorage.getItem('rc-hint6'); } catch (e) {}

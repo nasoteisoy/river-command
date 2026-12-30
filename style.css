@@ -241,3 +241,10 @@ body.sheetopen #bottom,body.sheetopen #chief,body.sheetopen #hintc{display:none}
   #sheet{left:auto;right:8px;transform:none;top:56px;bottom:auto;width:380px}
   #setm{top:8px;left:70px}
 }
+
+/* round 6 fixes: feed clear of the minimap, officers panel below the buttons, stats covers the order panel */
+@media (max-width:640px){
+  #feed{top:calc(262px + env(safe-area-inset-top));right:8px;align-items:flex-end}
+  #tree{top:calc(192px + env(safe-area-inset-top));max-height:calc(100vh - 330px)}
+}
+#stats{z-index:13}
