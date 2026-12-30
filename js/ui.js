@@ -32,67 +32,42 @@
   function clampCam() { V.cam.x = clamp(V.cam.x, 0, MW()); V.cam.y = clamp(V.cam.y, 0, MH()); }
   function pan(dx, dy) { const d = R.toWorldD(V, dx, dy); V.cam.x -= d[0]; V.cam.y -= d[1]; clampCam(); }
 
-  const ptrs = new Map(); let moved = 0, pinch = 0, slop = 14, sx0 = 0, sy0 = 0, lx = 0, ly = 0;
-  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); if (ptrs.size === 1) { moved = 0; slop = e.pointerType === 'mouse' ? 7 : 14; sx0 = lx = e.clientX; sy0 = ly = e.clientY; } else { moved = 99; pinch = 0; } });
+  const ptrs = new Map(); let moved = 0, pinch = 0;
+  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); if (ptrs.size === 1) moved = 0; else { moved = 99; pinch = 0; } });
   cv.addEventListener('pointermove', (e) => {
     const p = ptrs.get(e.pointerId); if (!p) return;
     const dx = e.clientX - p[0], dy = e.clientY - p[1];
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
-    if (ptrs.size === 1) {
-      // a finger wobbles: only count it as a pan once it travels past the slop, then pan from there
-      moved = Math.max(moved, Math.hypot(e.clientX - sx0, e.clientY - sy0));
-      if (moved > slop) { pan(e.clientX - lx, e.clientY - ly); lx = e.clientX; ly = e.clientY; }
-    } else {
+    if (ptrs.size === 1) { moved += Math.abs(dx) + Math.abs(dy); if (moved > 8) pan(dx, dy); }
+    else {
       const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (pinch) zoomAt(d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
       pinch = d; pan(dx / 2, dy / 2);
     }
   });
-  cv.addEventListener('pointerup', (e) => { if (ptrs.has(e.pointerId) && ptrs.size === 1 && moved <= slop) tap(sx0, sy0); ptrs.delete(e.pointerId); pinch = 0; });
+  cv.addEventListener('pointerup', (e) => { if (ptrs.has(e.pointerId) && ptrs.size === 1 && moved <= 8) tap(e.clientX, e.clientY); ptrs.delete(e.pointerId); pinch = 0; });
   cv.addEventListener('pointercancel', (e) => { ptrs.delete(e.pointerId); pinch = 0; });
   cv.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY); }, { passive: false });
   const miniGo = (e) => { const r = mini.getBoundingClientRect(); V.cam.x = (e.clientX - r.left) / r.width * MW(); V.cam.y = (e.clientY - r.top) / r.height * MH(); clampCam(); };
   mini.addEventListener('pointerdown', (e) => { mini.setPointerCapture(e.pointerId); miniGo(e); });
   mini.addEventListener('pointermove', (e) => { if (e.buttons) miniGo(e); });
 
-  // Every tappable thing near a point: bridges/spots and own unit symbols. Hit areas are generous;
-  // a near miss snaps to the closest target, and when two are almost equally close a big chooser asks.
-  function targetsNear(x, y, rad) {
-    const S = G.S, out = [];
-    const d = (wx, wy) => { const p = R.toScreen(V, wx, wy); return Math.hypot(p[0] - x, p[1] - y); };
-    if (G.mode !== 'spec') for (const s of V.map.spots) {
-      if (S.shown && !S.shown[s.id]) continue;
-      const p = R.toScreen(V, s.x, s.y), k = Math.hypot(p[0] - x, p[1] - y) - (s.kind === 'bridge' ? 4 : 0);
-      if (k < rad) out.push({ t: 'spot', id: s.id, d: k, x: p[0], y: p[1] });
-    }
-    const units = [];
-    for (const h of S.hits || []) {
-      const hw = Math.max(h.w, 24), hh = Math.max(h.h, 24);
-      const dx = Math.max(0, Math.abs(h.x - x) - hw + 12), dy = Math.max(0, Math.abs(h.y - y) - hh + 12);
-      const k = Math.hypot(h.x - x, h.y - y);
-      if (Math.abs(h.x - x) <= hw && Math.abs(h.y - y) <= hh || k < 26) units.push({ t: 'unit', id: h.id, d: k, x: h.x, y: h.y });
-    }
-    if (!units.length) for (const s of Object.values(S.sq)) if (s.team === V.team) { const k = d(s.x, s.y); if (k < 26) units.push({ t: 'unit', id: s.pl, d: k + 6, x: R.toScreen(V, s.x, s.y)[0], y: R.toScreen(V, s.x, s.y)[1] }); }
-    // one entry per unit
-    for (const u of units) { const e = out.find(o => o.t === 'unit' && o.id === u.id); if (!e) out.push(u); else if (u.d < e.d) Object.assign(e, u); }
-    return out.sort((a, b) => a.d - b.d);
-  }
   function tap(x, y) {
     const S = G.S; if (!S || !S.snap || S.snap.end) return;
-    if (!$('setm').hidden) { $('setm').hidden = true; return; }
-    if (!$('stats').hidden) { $('stats').hidden = true; return; }
-    if (treeOn && phoneUI()) setTree(false);
-    const c = targetsNear(x, y, 40);
-    if (!c.length) { if (S.pick >= 0 || S.sel !== -1 || S.choose) close(); return; }
-    const a = c[0];
-    // overlap: another target of a different thing within 14px of the best one -> ask with big buttons
-    const rival = c.find(o => (o.t !== a.t || o.id !== a.id) && o.d - a.d < 14 && Math.hypot(o.x - a.x, o.y - a.y) > 6);
-    if (rival && G.mode !== 'spec') {
-      const list = [a, ...c.filter(o => o !== a && o.d - a.d < 14 && (o.t !== a.t || o.id !== a.id))].slice(0, 4);
-      if (list.length > 1) return chooser(list);
+    const d = (wx, wy) => { const p = R.toScreen(V, wx, wy); return Math.hypot(p[0] - x, p[1] - y); };
+    let spot = -1, bd = 30;
+    for (const s of V.map.spots) { if (S.shown && !S.shown[s.id]) continue; const k = d(s.x, s.y) - (s.kind === 'bridge' ? 6 : 0); if (k < bd) { bd = k; spot = s.id; } }
+    if (G.mode === 'spec') spot = -1;
+    let pl = -1, pd = 22;
+    for (const h of S.hits || []) {
+      if (Math.abs(h.x - x) > h.w + 4 || Math.abs(h.y - y) > h.h + 4) continue;
+      const k = Math.hypot(h.x - x, h.y - y); if (pl < 0 || k < pd) { pd = k; pl = h.id; }
     }
-    if (a.t === 'unit') return select(a.id);
-    return pick(a.id);
+    if (pl >= 0 && (spot < 0 || pd < bd + 4)) return select(pl);
+    if (pl < 0 && spot < 0) for (const s of Object.values(S.sq)) if (s.team === V.team) { const k = d(s.x, s.y); if (k < 24 && (pl < 0 || k < pd)) { pd = k; pl = s.pl; } }
+    if (pl >= 0 && spot < 0) return select(pl);
+    if (spot >= 0) return pick(spot);
+    close();
   }
   const alive = (pl) => { const p = G.S.snap.pl.find(q => q[0] === pl); return p ? p[5] : 0; };
 
@@ -100,10 +75,10 @@
   function startView(seed, map, team) {
     V.team = team; V.map = map || DL.MapGen.generate(seed, G.size || 0); V.fitZ = fitZ(); V.terrain = R.buildTerrain(V.map);
     G.S = { snap: null, brain: null, sq: {}, pops: [], seen: 0, sel: -1, pick: -1, hi: 0, who: -1, keys: {}, local: [], feed: [], feedAt: 0, queue: [], hits: [] };
-    setTree(false); $('chief').hidden = true; $('setm').hidden = true; $('stats').hidden = true; $('toast').hidden = true; setTimeout(() => { if (G.mode !== 'spec') showHint(false); }, 600); document.body.classList.toggle('spec', G.mode === 'spec');
+    setTree(false); $('chief').hidden = true; document.body.classList.toggle('spec', G.mode === 'spec');
     $('feed').innerHTML = ''; $('chips').innerHTML = ''; $('plts').innerHTML = '';
     $('lobby').hidden = true; $('endS').hidden = true; $('game').hidden = false;
-    $('bSpeed').hidden = G.mode !== 'solo'; G.speed = 1; $('bSpeed').textContent = '⏩ Speed 1×';
+    $('bSpeed').hidden = G.mode !== 'solo'; G.speed = 1; $('bSpeed').textContent = '1×';
     $('bAgain').disabled = false; $('bAgain').textContent = '🔁 Rematch';
     $('s0').classList.toggle('me', team === 0); $('s1').classList.toggle('me', team === 1);
     close(); resize(); fit(); V.fitZ = fitZ();
@@ -242,30 +217,24 @@
       const hot = z[1] || f[2] > 0;
       return '<span class="fz' + (hot ? ' hot' : '') + '" style="background:' + (z[1] ? '#ca8a04' : z[0] < 0 ? '#64748b' : R.TEAM[z[0]]) + '">' + (i + 1) + (hot ? '<i>⚔️</i>' : '') + '</span>';
     }).join(''));
-    $('bPause').textContent = n.pa ? '▶️ Resume' : '⏸️ Pause';
+    $('bPause').textContent = n.pa ? '▶️' : '⏸️';
 
-    const chipTxt = (sp, k, h) => ordTxt(K[k]) + ' ' + spotShort(sp) + (h ? ' ⭐' : '');
-    let ch = n.tk.map((t, i) => '<div class="chip" data-s="' + t[0] + '" data-i="' + i + '">' + chipTxt(t[0], t[1], t[2]) + '<button data-del="' + t[0] + '" aria-label="Cancel">✕</button></div>').join('');
-    ch += n.ov.map(t => '<div class="chip" data-s="' + t[1] + '"><b>' + R.unitLabel(S, t[0]) + '</b>&nbsp;' + chipTxt(t[1], t[2], t[3]) + '<button data-del="' + t[1] + '" data-p="' + t[0] + '" aria-label="Cancel">✕</button></div>').join('');
-    ch += n.pe.map(t => '<div class="chip pend">📻 ' + chipTxt(t[1], t[2], t[3]) + (t[0] >= 0 ? ' · ' + R.unitLabel(S, t[0]) : '') + '</div>').join('');
-    ch += S.local.map(t => '<div class="chip pend">📻 ' + chipTxt(t.s, K.indexOf(t.k), 0) + '</div>').join('');
+    let ch = n.tk.map((t, i) => '<div class="chip" data-s="' + t[0] + '" data-i="' + i + '">' + taskTxt(t[0], K[t[1]], t[2]) + '<button data-del="' + t[0] + '">✕</button></div>').join('');
+    ch += n.ov.map(t => '<div class="chip" data-s="' + t[1] + '"><b>' + R.unitLabel(S, t[0]) + '</b>&nbsp;' + taskTxt(t[1], K[t[2]], t[3]) + '<button data-del="' + t[1] + '" data-p="' + t[0] + '">✕</button></div>').join('');
+    ch += n.pe.map(t => '<div class="chip pend">📻 ' + taskTxt(t[1], K[t[2]], t[3]) + '</div>').join('');
+    ch += S.local.map(t => '<div class="chip pend">📻 ' + taskTxt(t.s, t.k, 0) + '</div>').join('');
     if (G.mode === 'spec') ch = '<div class="hint">👀 Watching</div>';
-    else if (!ch) ch = '<div class="hint">👆 Tap a 🌉 bridge to give an order</div>';
-    if (!drag && !held()) setHTML('chips', ch);
+    else if (!ch) ch = '<div class="hint pulse">🧠 Officers guarding · 👆 Tap a 🌉</div>';
+    if (!drag) setHTML('chips', ch);
 
-    const unitBtn = (id, label, ic, frac, dead) => '<button data-pl="' + id + '" class="' + (S.sel === id ? 'on' : '') + '"><span><b>' + label + '</b> ' + (dead ? '💀' : ic) + '</span><span class="hp"><i style="width:' + Math.round(frac * 100) + '%"></i></span></button>';
-    setHTML('plts', unitBtn('co', '🧠 Army', '', (() => { const tp = (n.un || []).find(u => u[2] < 0); return tp && tp[6] ? tp[5] / tp[6] : 1; })(), false) +
-      (n.sz ? subsAll().map(u => unitBtn(u[0], R.unitLabel(S, u[0]), u[9][0] ? R.ICON[kindOf(u[9][0][1])] : '📻', u[6] ? u[5] / u[6] : 0, !u[5])).join('')
+    setHTML('plts', '<button data-pl="co" class="' + (S.sel === 'co' ? 'on' : '') + '">🧠<span class="hp"><i style="width:' + (() => { const tp = (n.un || []).find(u => u[2] < 0); return tp && tp[6] ? Math.round(tp[5] / tp[6] * 100) : 100; })() + '%"></i></span></button>' +
+      (n.sz ? subsAll().map(u => '<button data-pl="' + u[0] + '" class="' + (S.sel === u[0] ? 'on' : '') + '"><span><b>' + R.unitLabel(S, u[0]) + '</b> ' + (u[9][0] ? R.ICON[kindOf(u[9][0][1])] : u[5] ? '📻' : '💀') + (u[8] && u[7] >= 0 ? ' ' + R.REP[u[7]] : '') + '</span><span class="hp"><i style="width:' + Math.round(u[6] ? u[5] / u[6] * 100 : 0) + '%"></i></span></button>').join('')
       : n.pl.map(p => {
         const a = alive(p[0]), b = S.brain && S.brain.pl.find(q => q.id === p[0]);
-        const ic = p[9] && p[9][0] ? R.ICON[kindOf(p[9][0][1])] : b && b.tk[0] ? R.ICON[b.tk[0][1]] : '📻';
-        return unitBtn(p[0], R.unitLabel(S, p[0]), ic, a / 24, !a);
+        const ic = !a ? '💀' : p[9] && p[9][0] ? R.ICON[kindOf(p[9][0][1])] : b && b.tk[0] ? R.ICON[b.tk[0][1]] : '📻';
+        return '<button data-pl="' + p[0] + '" class="' + (S.sel === p[0] ? 'on' : '') + '"><span><b>' + R.unitLabel(S, p[0]) + '</b> ' + ic + '</span><span class="hp"><i style="width:' + Math.round(a / 24 * 100) + '%"></i></span></button>';
       }).join('')));
-    metrics();
-    if (!$('stats').hidden && performance.now() - statsAt > 900) renderStats();
-    if (S.pick < 0 && (S.sel !== -1 || S.choose)) info();
-    else if (S.pick >= 0 && !held()) picker();
-
+    if (S.pick < 0 && S.sel !== -1) info();
     const sg = G.mode !== 'spec' && !n.end && n.sg;
     $('chief').hidden = !sg;
     if (sg) {
@@ -303,7 +272,7 @@
     const { c, on, y } = drag; drag = null;
     const s = +c.dataset.s;
     c.style.transform = ''; c.classList.remove('drag');
-    if (!on) { const sp = V.map.spots[s]; V.cam.x = sp.x; V.cam.y = sp.y; if (G.mode !== 'spec') pick(s); return; }
+    if (!on) { const sp = V.map.spots[s]; V.cam.x = sp.x; V.cam.y = sp.y; return; }
     G.S.keys.chips = '';
     if (y - e.clientY > 60) return send({ a: 'del', s });
     let i = 0;
@@ -311,8 +280,18 @@
     send({ a: 'move', s, i });
   });
   $('chips').addEventListener('pointercancel', () => { drag = null; G.S.keys.chips = ''; });
-  $('chips').addEventListener('click', (e) => { const b = e.target.closest('button[data-del]'); if (b) { send({ a: 'del', s: +b.dataset.del, p: b.dataset.p == null ? -1 : +b.dataset.p }); toast('❌ Order cancelled ' + spotShort(+b.dataset.del), true); } });
+  $('chips').addEventListener('click', (e) => { const b = e.target.closest('button[data-del]'); if (b) send({ a: 'del', s: +b.dataset.del, p: b.dataset.p == null ? -1 : +b.dataset.p }); });
 
+  // ---------- sheet ----------
+  function sheet(html) { $('sheet').hidden = false; document.body.classList.add('sheetopen'); setHTML('sheet', html); }
+  function close() { const S = G.S; S.sel = -1; S.pick = -1; $('sheet').hidden = true; document.body.classList.remove('sheetopen'); if (S.snap) hud(); }
+  function select(pl) { G.S.sel = pl; G.S.pick = -1; hud(); }
+  function pick(i) {
+    const S = G.S;
+    S.who = typeof S.sel === 'number' && S.sel >= 0 ? S.sel : -1;
+    const ex = S.snap.tk.find(t => t[0] === i);
+    S.hi = ex ? ex[2] : 0; S.pick = i; S.sel = -1; picker(); hud();
+  }
   function subsAll() {
     const n = G.S.snap, top = (n.un || []).find(u => u[2] < 0);
     return top ? top[10].map(id => n.un.find(q => q[0] === id)).filter(Boolean) : [];
@@ -323,255 +302,62 @@
     const top = (n.un || []).find(u => u[2] < 0);
     return top ? top[10].filter(id => { const u = n.un.find(q => q[0] === id); return u && u[5] > 0; }) : [];
   }
-  // ---------- sheet (round 6: big bottom panel) ----------
+  function picker() {
+    const S = G.S, sp = V.map.spots[S.pick];
+    const ex = S.snap.tk.find(t => t[0] === S.pick);
+    sheet('<div class="sh">' + R.SPOT[sp.kind] + ' ' + SNAME[sp.kind] + (sp.kind === 'bridge' ? ' ' + (sp.id + 1) : '') +
+      '<button data-hi="1" class="' + (S.hi ? 'on' : '') + '" style="margin-left:auto;min-height:34px;padding:2px 10px;font-size:15px">' + (S.hi ? '⭐ High' : '☆ Normal') + '</button>' +
+      '<button class="x" data-x="1" style="margin-left:0">✕</button></div>' +
+      '<div class="opts">' + K.map(k => '<button data-k="' + k + '" class="' + (ex && K[ex[1]] === k ? 'on' : '') + '"><span>' + R.ICON[k] + '</span>' + NAME[k] + '</button>').join('') + '</div>' +
+      '<div class="opts small"><button data-w="-1" class="' + (S.who < 0 ? 'on' : '') + '">🧠 Auto</button>' +
+      subs().map(p => '<button data-w="' + p + '" class="' + (S.who === p ? 'on' : '') + '"><b>' + R.unitLabel(S, p) + '</b></button>').join('') + '</div>');
+  }
+  function bars(top) {
+    if (!top || !top.length) return '<div class="muted">📻 …</div>';
+    top = top.map(o => { const m = []; for (const g of o[1]) { const e = m.find(q => q[2] === g[2] && (q[1] === g[1] || g[2] === 'reserve')); if (e) e[0] += g[0]; else m.push(g.slice()); } return [o[0], m]; });
+    return '<div class="lbl">Options scored</div>' + top.map((o, i) => '<div class="bar ' + (i ? '' : 'win') + '" title="' + o[1].map(g => g[0] + ' ' + NAME[g[2]]).join(', ') + '"><i style="width:' + clamp(o[0], 0, 100) + '%"></i><span>' +
+      o[1].map(g => g[0] + R.ICON[g[2]] + (g[1] >= 0 && g[2] !== 'reserve' && (G.S.sel === 'co' || new Set(o[1].filter(q => q[1] >= 0).map(q => q[1])).size > 1) ? R.spotName(V.map, g[1]) : '')).join(' · ') +
+      '</span><span>' + (o[0] / 100).toFixed(2) + '</span></div>').join('');
+  }
   const LNAME = ['Squad', 'Platoon', 'Company', 'Battalion', 'Brigade'];
   const LICON = ['•', '🔰', '🎖️', '⭐⭐', '⭐⭐⭐'];
-  const ORD = { take: ['⚔️', 'Take'], hold: ['🛡️', 'Hold'], screen: ['👁️', 'Watch'], reserve: ['🪑', 'Reserve'] };
-  const ordTxt = (k) => (ORD[k] || ['', k])[0] + ' ' + (ORD[k] || ['', k])[1];
-  let holdUntil = 0, sheetDirty = false;
-  for (const id of ['sheet', 'chips', 'chief', 'setm', 'stats']) {
-    $(id).addEventListener('pointerdown', () => { holdUntil = Infinity; }, true);
-  }
-  const release = () => { if (holdUntil === Infinity) { holdUntil = performance.now() + 60; if (sheetDirty) { sheetDirty = false; setTimeout(() => { if (G.S && G.S.snap) hud(); }, 80); } } };
-  addEventListener('pointerup', release, true); addEventListener('pointercancel', release, true);
-  const held = () => performance.now() < holdUntil;
-  function sheet(html) { $('sheet').hidden = false; document.body.classList.add('sheetopen'); if (held() && $('sheet').innerHTML) { sheetDirty = true; return; } setHTML('sheet', html); }
-  function close() { const S = G.S; if (!S) return; S.sel = -1; S.pick = -1; S.choose = null; S.bridgePick = false; $('sheet').hidden = true; document.body.classList.remove('sheetopen'); if (S.snap) hud(); }
-  function select(pl) { G.S.sel = pl; G.S.pick = -1; G.S.choose = null; G.S.bridgePick = false; hud(); }
-  function pick(i) {
-    const S = G.S;
-    S.who = typeof S.sel === 'number' && S.sel >= 0 && S.sel !== undefined ? S.sel : (S.pick === i ? S.who : -1);
-    if (S.who >= 0 && !subs().includes(S.who)) S.who = -1;
-    if (S.who < 0 && !(typeof S.sel === 'number' && S.sel >= 0)) { const ov = S.snap.ov.find(t => t[1] === i); if (ov && !S.snap.tk.some(t => t[0] === i) && subs().includes(ov[0])) S.who = ov[0]; }
-    const ex = S.snap.tk.find(t => t[0] === i);
-    S.hi = ex ? ex[2] : 0; S.pick = i; S.sel = -1; S.choose = null; picker(); hud();
-  }
-  function chooser(list) {
-    const S = G.S; S.choose = list.map(o => [o.t, o.id]); S.pick = -1; S.sel = -1;
-    hud();
-  }
-  function chooserHTML() {
-    const S = G.S;
-    return '<div class="sh">👆 Which one?<button class="x" data-x="1">✕</button></div><div class="choose">' + S.choose.map(([t, id]) => {
-      if (t === 'spot') { const sp = V.map.spots[id]; const z = S.snap.z[id]; const own = id < (S.snap.nb || 3) && z ? (z[1] ? '⚔️ fight' : z[0] < 0 ? '⚪ nobody' : z[0] === V.team ? '🔵 ours' : '🔴 enemy') : ''; return '<button data-cs="' + id + '">' + spotShort(id) + ' ' + (sp.kind === 'bridge' ? 'Bridge' : SNAME[sp.kind]) + '<small>' + own + '</small></button>'; }
-      return '<button data-cu="' + id + '">🪖 ' + unitName(id) + '<small>' + officerName(id) + '</small></button>';
-    }).join('') + '</div>';
-  }
-  function unitName(id) {
-    const n = G.S.snap, u = (n.un || []).find(q => q[0] === id);
-    if (u) return LNAME[u[1]] + ' ' + R.unitLabel(G.S, id);
-    return 'Platoon ' + R.unitLabel(G.S, id);
-  }
-  function unitNums(id) {
-    const n = G.S.snap, u = (n.un || []).find(q => q[0] === id);
-    if (u) return [u[5], u[6]];
-    const p = n.pl.find(q => q[0] === id);
-    return p ? [p[5], 24] : [0, 0];
-  }
-  function unitTasks(id) {
-    const n = G.S.snap, S = G.S;
-    const ov = n.ov.find(t => t[0] === id);
-    if (ov) return [[ov[1], ov[2], ov[3], 1]];
-    const u = (n.un || []).find(q => q[0] === id);
-    if (u) return u[9].map(t => [t[0], t[1], t[2], 0]);
-    const b = S.brain && S.brain.pl.find(q => q.id === id);
-    if (b) return b.tk.map(t => [t[0], K.indexOf(t[1]), t[2], 0]);
-    const p = n.pl.find(q => q[0] === id);
-    return p && p[9] ? p[9].map(t => [t[0], t[1], t[2], 0]) : [];
-  }
-  const taskWords = (t) => (t[1] === 3 ? '🪑 Reserve' : ordTxt(K[t[1]]) + ' ' + spotShort(t[0])) + (t[2] ? ' ⭐' : '');
-  function bar2(a, b, la, lb) {
-    const tot = Math.max(1, a + b);
-    return '<div class="vs"><b class="bl">🔵 ' + la + '</b><div class="trk"><i style="width:' + (a / tot * 100) + '%;background:#2563eb"></i><i style="width:' + (b / tot * 100) + '%;background:#dc2626"></i></div><b class="rd">' + lb + ' 🔴</b></div>';
-  }
-  function spotInfo(i) {
-    const S = G.S, n = S.snap, nb = n.nb || 3;
-    if (i >= nb) {
-      // not a bridge: count own and seen enemy troops nearby
-      const sp = V.map.spots[i]; let a = 0, b = 0;
-      for (const s of Object.values(S.sq)) { if (Math.hypot(s.x - sp.x, s.y - sp.y) > 300) continue; if (s.team === V.team) a += s.n; else b += s.n; }
-      return bar2(a, b, a, b) + '<div class="meta"><span>🪖 Troops nearby</span></div>';
-    }
-    const z = n.z[i], f = (n.fl || [])[i] || [0, 0, 0];
-    const own = z[1] ? '⚔️ Contested' : z[0] < 0 ? '⚪ Nobody holds it' : z[0] === V.team ? '🔵 We hold it' : '🔴 Enemy holds it';
-    return bar2(f[0], f[1], f[0], f[1]) + '<div class="meta"><span>' + own + '</span><span>🔵 ' + f[0] + ' vs 🔴 ' + f[1] + ' troops here</span>' + (f[2] ? '<span>💥 Fighting</span>' : '') + '</div>';
-  }
-  function ordersAt(i) {
-    const n = G.S.snap, out = [];
-    for (const t of n.tk) if (t[0] === i) out.push({ p: -1, k: t[1], h: t[2] });
-    for (const t of n.ov) if (t[1] === i) out.push({ p: t[0], k: t[2], h: t[3] });
-    return out;
-  }
-  function pendingAt(i) { const n = G.S.snap; return n.pe.some(t => t[1] === i) || G.S.local.some(t => t.s === i); }
-  function whoRow() {
-    const S = G.S;
-    return '<div class="who"><span class="lbl">👮 By:</span><button data-w="-1" class="' + (S.who < 0 ? 'on' : '') + '">🧠 Auto</button>' +
-      subs().map(p => '<button data-w="' + p + '" class="' + (S.who === p ? 'on' : '') + '"><b>' + R.unitLabel(S, p) + '</b> ' + officerName(p).split(' ').slice(1).join(' ') + ' ' + traitIcon(p) + '</button>').join('') + '</div>';
-  }
-  function picker() {
-    const S = G.S, n = S.snap, i = S.pick, sp = V.map.spots[i];
-    const cur = ordersAt(i);
-    const mine = cur.find(o => o.p === S.who) || (S.who < 0 ? cur[0] : null);
-    const pend = pendingAt(i);
-    let h = '<div class="sh">' + R.SPOT[sp.kind] + ' ' + (sp.kind === 'bridge' ? 'Bridge ' + (i + 1) : SNAME[sp.kind]) +
-      '<button data-hi="1" class="' + (S.hi ? 'on' : '') + '" style="margin-left:auto;min-height:44px;padding:2px 12px;font-size:15px">' + (S.hi ? '⭐ Priority' : '☆ Priority') + '</button>' +
-      '<button class="x" data-x="1" style="margin-left:0">✕</button></div>';
-    h += spotInfo(i);
-    if (cur.length || pend) h += '<div class="meta"><span>📜 Now: ' + (cur.length ? cur.map(o => (o.p >= 0 ? R.unitLabel(S, o.p) + ' ' : '') + ordTxt(K[o.k]) + (o.h ? ' ⭐' : '')).join(' · ') : '') + (pend ? ' 📻 Sending…' : '') + '</span></div>';
-    if (G.mode === 'spec') return sheet(h);
-    h += '<div class="acts">' + K.map(k => '<button data-k="' + k + '" class="' + (mine && K[mine.k] === k ? 'on' : '') + '"><span>' + ORD[k][0] + '</span>' + ORD[k][1] + '</button>').join('') + '</div>';
-    h += whoRow();
-    h += '<div class="row2">' + (cur.length || pend ? '<button class="cancel" data-cancel="' + i + '">❌ Cancel order</button>' : '') + '<button data-x="1">✔️ Done</button></div>';
-    sheet(h);
-  }
-  function bridgeButtons(id) {
-    const n = G.S.snap;
-    return '<div class="choose">' + V.map.spots.slice(0, n.nb || 3).map(sp => { const z = n.z[sp.id]; return '<button data-gb="' + sp.id + '">🌉 ' + (sp.id + 1) + '<small>' + (z[1] ? '⚔️' : z[0] < 0 ? '⚪' : z[0] === V.team ? '🔵' : '🔴') + '</small></button>'; }).join('') + '</div>';
+  function splitLine(best, u) {
+    if (!best) return '';
+    return '<div style="font-size:14px">🧩 ' + best[1].map(g => g[0] + '× ' + (g[2] === 'reserve' ? '🪑' : R.ICON[g[2]] + R.spotName(V.map, g[1]))).join(' · ') + '</div>';
   }
   function info() {
-    const S = G.S, n = S.snap;
+    const S = G.S, br = S.brain || { co: [], pl: [] };
     const x = '<button class="x" data-x="1">✕</button>';
-    if (S.choose) return sheet(chooserHTML());
-    if (S.sel === 'co') {
-      const tp = (n.un || []).find(u => u[2] < 0);
-      const tk = tp ? tp[9] : [];
-      return sheet('<div class="sh">🧠 Whole army' + x + '</div>' + armyBars() +
-        '<div class="meta"><span>📜 ' + (tk.length ? tk.map(t => taskWords([t[0], t[1], t[2]])).join(' · ') : '📻 Officers guarding') + '</span></div>' +
-        '<div class="row2"><button data-stats="1">📊 Stats</button><button data-tree="1">🌳 Officers</button></div>');
+    if (S.sel === 'co') return sheet('<div class="sh">🧠 ' + LNAME[(S.snap.sz || 0) + 2] + ' plan' + x + '</div>' + ((S.snap.df || []).length ? '<div class="muted" style="font-size:14px">🧭 Auto: ' + S.snap.df.map(t => taskTxt(t[0], K[t[1]], 0)).join(' ') + '</div>' : '') + bars(br.co));
+    const hu = (S.snap.un || []).find(u => u[0] === S.sel);
+    if (hu) {
+      const b = (br.units && br.units[hu[0]]) || { tk: [], top: [] };
+      return sheet('<div class="sh">' + LICON[hu[1]] + ' ' + LNAME[hu[1]] + ' ' + R.unitLabel(S, hu[0]) + ' <small class="onm">' + officerName(hu[0]) + ' ' + traitIcon(hu[0]) + '</small> <span style="font-weight:400;font-size:15px">🪖' + hu[5] + '</span>' + x + '</div>' +
+        '<div>📜 ' + (hu[9].length ? hu[9].map(t => taskTxt(t[0], kindOf(t[1]), t[2]) + ' ' + NAME[kindOf(t[1])] + (t[3] ? ' 🧭' : '')).join(' + ') : '📻 …') + (S.snap.ov.some(t => t[0] === hu[0]) ? ' 🔒' : '') + '</div>' +
+        splitLine(b.top && b.top[0], hu) +
+        bars(b.top) +
+        '<div class="opts small"><button data-look="1">🔍</button>' + (S.snap.ov.some(t => t[0] === hu[0]) ? '<button data-free="1">🧠 Auto</button>' : '') + '</div>');
     }
-    const [al, full] = unitNums(S.sel);
-    const tk = unitTasks(S.sel);
-    const ov = n.ov.some(t => t[0] === S.sel);
-    const losses = Math.max(0, full - al);
-    let h = '<div class="sh">🪖 ' + unitName(S.sel) + ' <small class="onm">' + officerName(S.sel) + ' ' + traitIcon(S.sel) + '</small>' + x + '</div>';
-    h += '<div class="obar"><span>🔵 Us</span><div class="trk"><i style="width:' + (full ? al / full * 100 : 0) + '%;background:#3b82f6"></i></div><b>' + al + '/' + full + '</b><span>💀 ' + losses + ' lost</span></div>';
-    // enemy strength near this unit's target or position
-    const tgt = tk.find(t => t[0] >= 0 && t[0] < (n.nb || 3));
-    if (tgt) { const f = (n.fl || [])[tgt[0]] || [0, 0, 0]; h += bar2(f[0], f[1], f[0], f[1]) + '<div class="meta"><span>At ' + spotShort(tgt[0]) + ': 🔵 ' + f[0] + ' vs 🔴 ' + f[1] + '</span></div>'; }
-    h += '<div class="meta"><span>📜 ' + (al ? (tk.length ? tk.map(taskWords).join(' · ') : '📻 Waiting') : '💀 Lost') + '</span>' + (ov ? '<span>📌 Your order</span>' : '<span>🧠 Officer decides</span>') + '</div>';
-    if (G.mode !== 'spec' && al) {
-      if (S.bridgePick) h += '<div class="lbl">👆 Which bridge?</div>' + bridgeButtons(S.sel);
-      else h += '<div class="row2"><button class="primary" data-give="1">👉 Give order</button>' + (ov ? '<button class="cancel" data-free="1">❌ Cancel order</button>' : '') + '<button data-look="1">🔍 Find</button></div>';
-    } else h += '<div class="row2"><button data-look="1">🔍 Find</button></div>';
-    sheet(h);
+    const b = br.pl.find(q => q.id === S.sel) || { tk: [], top: [] };
+    const ov = S.snap.ov.find(t => t[0] === S.sel);
+    const roles = {};
+    for (const s of Object.values(S.sq)) if (s.pl === S.sel) { const r = Sim.ROLES[s.role]; roles[r] = (roles[r] || 0) + 1; }
+    sheet('<div class="sh">Platoon ' + R.unitLabel(S, S.sel) + ' <small class="onm">' + officerName(S.sel) + ' ' + traitIcon(S.sel) + '</small> <span style="font-weight:400;font-size:15px">🪖' + alive(S.sel) + '</span>' + x + '</div>' +
+      '<div>📜 ' + (b.tk.length ? b.tk.map(t => taskTxt(t[0], t[1], t[2]) + ' ' + NAME[t[1]]).join(' + ') : '📻 …') + (ov ? ' 🔒' : '') + '</div>' +
+      '<div style="font-size:14px">' + Object.keys(roles).map(r => roles[r] + '× ' + R.ICON[r] + ' ' + NAME[r]).join(' · ') + '</div>' +
+      bars(b.top) +
+      '<div class="opts small"><button data-look="1">🔍</button>' + (ov ? '<button data-free="1">🧠 Auto</button>' : '') + '<span class="muted" style="flex:3;align-self:center;font-size:13px">👆 Tap a spot to send ' + R.unitLabel(S, S.sel) + ' there</span></div>');
   }
-  function armyBars() {
-    const n = G.S.snap, cas = n.cas || [[0, 0], [0, 0]], me = V.team, en = 1 - me;
-    const mine = cas[me], theirs = cas[en];
-    return '<div class="obar"><span>' + (me ? '🔴' : '🔵') + ' Us</span><div class="trk"><i style="width:' + (mine[0] ? mine[1] / mine[0] * 100 : 0) + '%;background:' + (me ? '#dc2626' : '#3b82f6') + '"></i></div><b>' + mine[1] + '</b><span>💀 ' + Math.max(0, mine[0] - mine[1]) + '</span></div>' +
-      '<div class="obar"><span>' + (en ? '🔴' : '🔵') + ' Them</span><div class="trk"><i style="width:' + (theirs[0] ? theirs[1] / theirs[0] * 100 : 0) + '%;background:' + (en ? '#dc2626' : '#3b82f6') + '"></i></div><b>' + theirs[1] + '</b><span>💀 ' + Math.max(0, theirs[0] - theirs[1]) + '</span></div>';
-  }
-  let toastT = null;
-  function toast(txt, bad) { const t = $('toast'); t.textContent = txt; t.classList.toggle('bad', !!bad); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); }
-  // map feedback: a pulsing ring on the spot that was ordered
-  function flashSpot(i) { const S = G.S; S.flash = { i, at: performance.now() }; }
   $('sheet').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset, S = G.S;
     if (d.x) close();
     else if (d.hi) { S.hi = S.hi ? 0 : 1; picker(); }
     else if (d.w != null) { S.who = +d.w; picker(); }
-    else if (d.k) {
-      const i = S.pick, o = { a: 'add', s: i, k: d.k, h: S.hi, p: S.who };
-      const who = S.who >= 0 ? unitName(S.who) : '🧠 Auto';
-      close(); send(o); flashSpot(i);
-      toast('✅ ' + ordTxt(d.k) + ' ' + spotShort(i) + ' · ' + who + ' · 📻 sending');
-    }
-    else if (d.cancel != null) { const i = +d.cancel; const list = ordersAt(i); close(); for (const o of list) send({ a: 'del', s: i, p: o.p }); if (!list.length) send({ a: 'del', s: i, p: -1 }); flashSpot(i); toast('❌ Order cancelled ' + spotShort(i), true); }
-    else if (d.cs != null) { S.choose = null; pick(+d.cs); }
-    else if (d.cu != null) { S.choose = null; select(+d.cu); }
-    else if (d.give) { S.bridgePick = true; info(); }
-    else if (d.gb != null) { const id = S.sel; S.sel = id; pick(+d.gb); }
-    else if (d.stats) { close(); openStats(); }
-    else if (d.tree) { close(); setTree(true); renderTree(); }
-    else if (d.look) { const p = S.snap.pl.find(q => q[0] === S.sel) || (S.snap.un || []).find(q => q[0] === S.sel); if (p) { const hi = (S.snap.un || []).includes(p); V.cam.x = p[hi ? 3 : 1]; V.cam.y = p[hi ? 4 : 2]; V.cam.z = Math.max(V.cam.z, 0.5); } }
-    else if (d.free) { const id = S.sel; send({ a: 'del', s: 0, p: id }); close(); toast('❌ Order cancelled · ' + unitName(id), true); }
+    else if (d.k) { const o = { a: 'add', s: S.pick, k: d.k, h: S.hi, p: S.who }; close(); send(o); }
+    else if (d.look) { const p = S.snap.pl.find(q => q[0] === S.sel) || (S.snap.un || []).find(q => q[0] === S.sel); if (p) { const hi = (S.snap.un || []).includes(p); V.cam.x = p[hi ? 3 : 1]; V.cam.y = p[hi ? 4 : 2]; V.cam.z = 0.7; } }
+    else if (d.free) { send({ a: 'del', s: 0, p: S.sel }); close(); }
   };
-
-
-  // round 6: strong highlight for the selected spot/unit, plus a pulse where an order just landed
-  function drawMarks(now) {
-    const S = G.S; if (!S || !S.snap) return;
-    const c = ctx; c.save(); c.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
-    const ring = (x, y, r, col, lw) => { c.beginPath(); c.arc(x, y, r, 0, 6.283); c.strokeStyle = col; c.lineWidth = lw; c.stroke(); };
-    if (S.pick >= 0 && V.map.spots[S.pick]) {
-      const sp = V.map.spots[S.pick], [x, y] = R.toScreen(V, sp.x, sp.y), p = 0.5 + 0.5 * Math.sin(now / 180);
-      ring(x, y, 26 + p * 4, 'rgba(253,224,71,' + (0.35 + 0.3 * p) + ')', 8);
-      ring(x, y, 24, '#fde047', 4);
-    }
-    if (typeof S.sel === 'number' && S.sel >= 0) {
-      for (const h of S.hits || []) if (h.id === S.sel) {
-        const p = 0.5 + 0.5 * Math.sin(now / 180);
-        c.strokeStyle = '#fde047'; c.lineWidth = 4;
-        c.beginPath(); c.roundRect(h.x - h.w - 8, h.y - h.h - 8, (h.w + 8) * 2, (h.h + 8) * 2, 10); c.stroke();
-        c.strokeStyle = 'rgba(253,224,71,' + (0.25 + 0.3 * p) + ')'; c.lineWidth = 8;
-        c.beginPath(); c.roundRect(h.x - h.w - 13, h.y - h.h - 13, (h.w + 13) * 2, (h.h + 13) * 2, 12); c.stroke();
-      }
-    }
-    if (S.choose) for (const [t, id] of S.choose) {
-      let x, y;
-      if (t === 'spot') { const sp = V.map.spots[id]; [x, y] = R.toScreen(V, sp.x, sp.y); }
-      else { const h = (S.hits || []).find(q => q.id === id); if (!h) continue; x = h.x; y = h.y; }
-      ring(x, y, 24, '#60a5fa', 4);
-    }
-    if (S.flash) {
-      const age = (now - S.flash.at) / 1600;
-      if (age >= 1) S.flash = null;
-      else { const sp = V.map.spots[S.flash.i]; if (sp) { const [x, y] = R.toScreen(V, sp.x, sp.y); c.globalAlpha = 1 - age; ring(x, y, 18 + age * 50, '#4ade80', 6); c.globalAlpha = 1; } }
-    }
-    c.restore();
-  }
-
-  // ---------- metrics strip + stats (round 6) ----------
-  function metrics() {
-    const n = G.S.snap, cas = n.cas || [[1, 1], [1, 1]], nb = n.nb || 3;
-    const held = [0, 0];
-    for (let i = 0; i < nb; i++) { const z = n.z[i]; if (z && z[0] >= 0 && !z[1]) held[z[0]]++; }
-    const me = V.team, en = 1 - me;
-    const side = (t) => '<span class="' + (t ? 'rd' : 'bl') + '">' + (t ? '🔴' : '🔵') + (t === me && G.mode !== 'spec' ? ' You' : '') + ' 🪖' + cas[t][1] + ' 💀' + Math.max(0, cas[t][0] - cas[t][1]) + '</span>';
-    setHTML('metrics', side(me) + '<span>🌉 ' + held[me] + '–' + held[en] + '</span>' + side(en));
-  }
-  let statsAt = 0;
-  function renderStats() {
-    const S = G.S; if (!S || !S.snap) return; statsAt = performance.now();
-    const n = S.snap, cas = n.cas || [[1, 1], [1, 1]], nb = n.nb || 3, me = V.team, en = 1 - me;
-    const held = [0, 0];
-    for (let i = 0; i < nb; i++) { const z = n.z[i]; if (z && z[0] >= 0 && !z[1]) held[z[0]]++; }
-    const dot = (t) => t ? '🔴 Red' : '🔵 Blue';
-    let h = '<div class="sh">📊 Stats' + (G.mode === 'spec' ? ' · 👀' : ' · ' + (me ? '🔴' : '🔵') + ' your side') + '<button class="x" data-sx="1">✕</button></div>';
-    h += '<table class="stt"><tr><th></th><th>' + dot(me) + (G.mode !== 'spec' ? ' (you)' : '') + '</th><th>' + dot(en) + '</th></tr>' +
-      '<tr><td class="l">🏆 Score</td><td class="' + (me ? 'rd' : 'bl') + '">' + n.sc[me] + '</td><td class="' + (en ? 'rd' : 'bl') + '">' + n.sc[en] + '</td></tr>' +
-      '<tr><td class="l">🪖 Troops left</td><td>' + cas[me][1] + ' / ' + cas[me][0] + '</td><td>' + cas[en][1] + ' / ' + cas[en][0] + '</td></tr>' +
-      '<tr><td class="l">💀 Losses</td><td>' + Math.max(0, cas[me][0] - cas[me][1]) + '</td><td>' + Math.max(0, cas[en][0] - cas[en][1]) + '</td></tr>' +
-      '<tr><td class="l">🌉 Bridges held</td><td>' + held[me] + '</td><td>' + held[en] + '</td></tr></table>';
-    const tops = n.sz ? subsAll() : n.pl.map(p => { const u = [p[0], 1, 0, p[1], p[2], p[5], 24]; return u; });
-    h += '<table class="stt"><tr><th class="l">👮 Officer</th><th>🪖 Troops</th><th>💀 Lost</th><th>📜 Doing</th></tr>';
-    for (const u of tops) {
-      const full = n.sz ? u[6] : 24, al = u[5];
-      const tk = unitTasks(u[0]);
-      h += '<tr><td class="l"><b>' + R.unitLabel(S, u[0]) + '</b> ' + officerName(u[0]).split(' ').slice(1).join(' ') + ' ' + traitIcon(u[0]) + '</td><td>' + al + '/' + full + '</td><td>' + Math.max(0, full - al) + '</td><td>' + (al ? (tk.length ? tk.map(taskWords).join(' ') : '📻') : '💀') + '</td></tr>';
-    }
-    h += '</table>';
-    const caps = [0, 0];
-    for (const m of n.mom || []) if (m[1] === 0 || m[1] === 1) caps[m[1]]++;
-    h += '<div class="meta"><span>🚩 Bridges taken: ' + dot(me).slice(0, 2) + ' ' + caps[me] + ' · ' + dot(en).slice(0, 2) + ' ' + caps[en] + '</span>';
-    if (n.bs) h += '<span>🏅 Best: ' + officerName(n.bs[0], n.bs[1]) + '</span>';
-    h += '</div>';
-    setHTML('stats', h);
-  }
-  function openStats() { $('setm').hidden = true; setTree(false); close(); $('stats').hidden = false; G.S.keys.stats = ''; renderStats(); }
-  $('bStats').onclick = () => { if ($('stats').hidden) openStats(); else $('stats').hidden = true; };
-  $('stats').onclick = (e) => { if (e.target.closest('[data-sx]')) $('stats').hidden = true; };
-  $('bSet').onclick = () => { $('stats').hidden = true; if ($('setm').hidden) { close(); setTree(false); } $('setm').hidden = !$('setm').hidden; };
-  $('bSetX').onclick = () => { $('setm').hidden = true; };
-  function showHint(force) {
-    let seen = false; try { seen = !!localStorage.getItem('rc-hint6'); } catch (e) {}
-    if (seen && !force) return;
-    $('hintc').innerHTML = '<div>👆 <b>Tap a 🌉 bridge</b> or a 🪖 unit</div><div>⚔️ <b>Tap an order</b>: Take, Hold or Watch</div><div>👮 Pick who does it, or leave 🧠 Auto</div><div>📊 Stats shows troops, losses and bridges</div><button class="primary" id="bHintOk">👍 Got it</button>';
-    $('hintc').hidden = false;
-    $('bHintOk').onclick = () => { $('hintc').hidden = true; try { localStorage.setItem('rc-hint6', '1'); } catch (e) {} };
-  }
-  $('bHint2').onclick = () => { $('setm').hidden = true; showHint(true); };
 
   // ---------- command tree ----------
   let treeOn = false, treeAt = 0;
@@ -596,7 +382,7 @@
     setHTML('tree', html);
   }
   function setTree(on) { treeOn = on; $('tree').hidden = !on; document.body.classList.toggle('treeopen', on); }
-  $('bTree').onclick = () => { setTree(!treeOn); if (treeOn) { close(); renderTree(); } $('setm').hidden = true; };
+  $('bTree').onclick = () => { setTree(!treeOn); if (treeOn) { close(); renderTree(); } };
   $('tree').onclick = (e) => {
     if (e.target.closest('[data-tx]')) { setTree(false); return; }
     const b = e.target.closest('[data-tu]'); if (!b) return;
@@ -673,7 +459,6 @@
     if (!S || !S.snap) return;
     for (const s of Object.values(S.sq)) { const f = s.span ? Math.min(1, (now - s.t0) / s.span) : 1; s.x = s.x0 + (s.x1 - s.x0) * f; s.y = s.y0 + (s.y1 - s.y0) * f; }
     R.draw(ctx, V, S, now);
-    drawMarks(now);
     if (!(S.snap.sz && (V.cam.z / V.fitZ < 1.7 || V.cam.z < 0.16))) { R.drawContested(ctx, V, S, now); R.drawFights(ctx, V, S, now); }
     if (!(V.low >= 2) || (miniN++ % 3) === 0) R.minimap(mctx, V, S, 150, 92);
   }
@@ -1045,8 +830,8 @@
     if (G.mode === 'host') again(0); else send({ a: 'again' });
   };
   $('bPause').onclick = () => send({ a: 'pause', v: G.S.snap.pa ? 0 : 1 });
-  $('bFit').onclick = () => { fit(); $('setm').hidden = true; };
-  $('bSpeed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : G.speed === 4 ? 8 : 1; $('bSpeed').textContent = '⏩ Speed ' + G.speed + '×'; };
+  $('bFit').onclick = fit;
+  $('bSpeed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : G.speed === 4 ? 8 : 1; $('bSpeed').textContent = (G.speed > 1 ? '⏩ ' : '') + G.speed + '×'; };
   $('bQuit').onclick = () => { if (G.mode === 'solo' || G.mode === 'spec' || confirm('Leave this game?')) home(); };
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
