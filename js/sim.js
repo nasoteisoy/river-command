@@ -1004,7 +1004,7 @@
       const s = spotOf(k); if (s < 0) continue;
       const help = (k.lastRep === 4 && B.time - (k.repAt || -99) < 40) || (B.zones[s].contested && enemyNear(B, t, s, 380) > ownNear(B, t, s, 380) * 1.4 + 3);
       if (!help) continue;
-      const helper = kids.filter(h => h !== k && B.time >= (h.callNext || 0) && frac(B, h) > 0.55 && (isReserve(h) || (false && quiet(h) && spotOf(h) !== s)))
+      const helper = kids.filter(h => h !== k && B.time >= (h.callNext || 0) && frac(B, h) > 0.55 && (isReserve(h) || (quiet(h) && spotOf(h) !== s)))
         .sort((a, b) => (isReserve(b) - isReserve(a)) || dist(a.x, a.y, k.x, k.y) - dist(b.x, b.y, k.x, k.y))[0];
       if (!helper) continue;
       if (traitIdx(B, helper) === 1 && !isReserve(helper) && enemyNear(B, t, s, 380) > ownNear(B, t, s, 380) * 2.5) continue;
