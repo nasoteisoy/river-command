@@ -120,3 +120,35 @@ h1{margin:0 0 6px;font-size:30px}
 #feed{max-width:min(340px,62vw)}
 .fi{white-space:normal}
 .trow .onm{color:#cbd5e1;font-size:11px;max-width:70px;overflow:hidden;text-overflow:ellipsis}
+
+/* round 2 */
+.diffs button{flex-direction:row;justify-content:center;font-size:14px;min-height:38px}
+#feed{max-width:min(360px,calc(100vw - 70px));pointer-events:none}
+.fi{pointer-events:auto;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-size:14px;padding:4px 10px}
+.fi.up{border-left:4px solid #fde047;background:rgba(15,20,28,.92);font-weight:600}
+.fi.hot{border-left-color:#f87171}
+#tree{left:60px;top:calc(8px + env(safe-area-inset-top));max-height:calc(100vh - 200px)}
+#tree .sh{position:sticky;top:-8px;background:#0f141c;z-index:1}
+.trow{flex:none}
+.sh .onm{font-weight:400;color:#fde68a;font-size:13px}
+#chief{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(110px + env(safe-area-inset-bottom));width:min(360px,calc(100vw - 16px));background:rgba(20,30,45,.96);border:2px solid #fde047;border-radius:16px;padding:10px;z-index:7;display:flex;flex-direction:column;gap:8px;box-shadow:0 6px 24px rgba(0,0,0,.5)}
+#chief .ch1{font-size:16px}#chief .ch1 b{color:#fde68a}
+#chief .ch2{display:flex;flex-wrap:wrap;gap:6px;font-size:15px}
+#chief .ch2 span{background:#2a3646;border-radius:12px;padding:2px 8px}
+#chief .ch3{display:flex;gap:8px}#chief .ch3 .primary{flex:1}
+body.sheetopen #chief{display:none}
+body.spec #bPause,body.spec #bAgain,body.spec #sheet .opts .muted{display:none}
+.glist .act{font-size:13px;font-weight:700;white-space:nowrap;background:#334155;border-radius:10px;padding:6px 8px;display:inline-block}
+.glist .act.go{background:#166534}
+@media (min-width:641px) and (max-width:1100px){#tree{top:64px}}
+@media (max-width:1000px),(max-height:500px){body.treeopen #feed,body.treeopen #chief{display:none}}
+@media (max-width:640px){
+  #feed{max-width:calc(100vw - 68px)}
+  .fi{font-size:13px;padding:3px 8px}.fi .nm{font-size:12px}
+  #tree{left:8px;right:8px;width:auto;top:calc(64px + env(safe-area-inset-top));max-height:calc(100vh - 210px)}
+  body.treeopen #mini,body.treeopen #tools{display:none}
+  #chief{bottom:calc(160px + env(safe-area-inset-bottom))}
+  #mini{bottom:auto;top:calc(170px + env(safe-area-inset-top))}
+  .chip{height:36px;font-size:15px}
+}
+.card>.namerow{flex-direction:row}

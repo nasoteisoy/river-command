@@ -23,7 +23,9 @@
     const hasHigh = tasks.some(t => t.prio > 1);
     const req = tasks.filter(t => !t.opt).length;
     const maxRes = n >= 3 ? 1 : (opt.allowHalfReserve ? 1 : 0);
+    const maxCov = opt.maxCov || 99;
     const out = [];
+    const order = tasks.map((_, i) => i).sort((a, b) => tasks[b].prio - tasks[a].prio || (tasks[a].y - tasks[b].y) * (opt.flip ? -1 : 1));
     const cur = new Array(n);
 
     function evaluate() {
@@ -33,25 +35,33 @@
       if (rc > maxRes || rc === n) return;
       let covered = 0;
       for (let k = 0; k < tasks.length; k++) {
-        if (tasks[k].cap && cnt[k] > tasks[k].cap) return;
+        if (tasks[k].cap && cnt[k] > tasks[k].cap && !opt.loose) return;
         if (cnt[k] && !tasks[k].opt) covered++;
       }
       if (req && !covered) return;
-      if (covered < Math.min(req, n) - (opt.slack == null ? 1 : opt.slack)) return;
+      if (covered < Math.min(req, n, maxCov) - (opt.slack == null ? 1 : opt.slack)) return;
+      if (covered > maxCov) return;
       // pruning: never leave a high-priority task empty while a normal one is covered (unless bundled)
-      const extra = {};
+      const extra = {}, more = {}; let spreadPen = 0;
       if (opt.bundle && tasks.length > n) {
         if (rc) return;
-        for (let k = 0; k < tasks.length; k++) if (!cnt[k]) {
+        const load = cur.map(() => 1);
+        let spread = 0;
+        for (const k of order) if (!cnt[k]) {
           let bi = -1, bd = 1e9;
-          for (let i = 0; i < n; i++) if (cur[i] !== RES && !extra[i]) { const d = near[cur[i]][k]; if (d < bd) { bd = d; bi = i; } }
-          if (bi >= 0) { extra[bi] = k; str[k] = units[bi].str * 0.4; str[cur[bi]] -= units[bi].str * 0.4; }
+          for (let i = 0; i < n; i++) if (cur[i] !== RES && load[i] < (opt.bundleMax || 2)) { const d = near[cur[i]][k] + (load[i] - 1) * (opt.bundlePen || 25); if (d < bd) { bd = d; bi = i; } }
+          if (bi >= 0) spread += near[cur[bi]][k];
+          if (bi >= 0) {
+            if (extra[bi] == null) extra[bi] = k; else (more[bi] = more[bi] || []).push(k);
+            load[bi]++; str[k] = units[bi].str * 0.4; str[cur[bi]] = Math.max(units[bi].str * 0.3, str[cur[bi]] - units[bi].str * 0.3);
+          }
         }
-      } else if (hasHigh) {
+        spreadPen = Math.min(0.15, spread / n * 0.003);
+      } else if (hasHigh && !opt.loose) {
         const emptyHigh = tasks.some((t, k) => t.prio > 1 && !t.opt && !cnt[k]);
         if (emptyHigh && tasks.some((t, k) => t.prio === 1 && cnt[k])) return;
       }
-      let cov = 0, prio = 0, conc = 0, terr = 0, risk = 0, move = 0, keep = 0, pw = 0;
+      let back = 0, cov = 0, prio = 0, conc = 0, terr = 0, risk = 0, move = 0, keep = 0, pw = 0;
       for (let k = 0; k < tasks.length; k++) {
         const t = tasks[k];
         const f = Math.min(1, str[k] / Math.max(0.05, t.need));
@@ -69,6 +79,7 @@
         const a = cur[i];
         const key = a === RES ? 'R' : tasks[a].key;
         if (units[i].prev === key) keep++;
+        else if (units[i].old === key) back++;
         if (a === RES) { conc += 0.8; terr += reserve.q; move += tr[i]; continue; }
         terr += tasks[a].q; move += tt[i][a];
         let s = cnt[a] >= 2 ? 1 : 0.45;
@@ -89,13 +100,23 @@
       for (const k in W) score += W[k] * f[k];
       score -= Math.min(0.12, (move / n) * 0.002);
       score += 0.16 * keep / n; // commitment: stick with the current split unless clearly better
-      out.push({ a: cur.slice(), extra, score, f, sig: cnt.join(',') + '|' + rc });
+      score -= spreadPen;
+      score -= (opt.backPen || 0) * back / n; // going straight back to the last assignment is costly
+      if (opt.wantRes && rc) score += opt.wantRes;
+      if (opt.mass) score += opt.mass * (n - cnt.filter(Boolean).length) / n;
+      out.push({ a: cur.slice(), extra, more, score, f, same: keep === n, sig: cnt.join(',') + '|' + rc });
     }
     (function rec(i) {
       if (i === n) return evaluate();
       for (const s of slots) { cur[i] = s; rec(i + 1); }
     })(0);
     out.sort((x, y) => y.score - x.score);
+    if (!out.length && !opt.loose && opt.retry) return plan(units, tasks, reserve, travel, Object.assign({}, opt, { loose: true, slack: 3, maxCov: 0 }));
+    // hysteresis: a new split must beat the current one by a margin
+    if (opt.margin != null) {
+      const i = out.findIndex(o => o.same);
+      if (i > 0 && (opt.lock || out[0].score - out[i].score < opt.margin)) out.unshift(out.splice(i, 1)[0]);
+    }
     const top = [], seen = new Set();
     for (const o of out) { if (seen.has(o.sig)) continue; seen.add(o.sig); top.push(o); if (top.length === 3) break; }
     return top;

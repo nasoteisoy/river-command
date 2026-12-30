@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#141b24">
 <title>River Command</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌉</text></svg>">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head><body>
 <div id="game" hidden>
   <canvas id="cv"></canvas>
@@ -22,6 +22,7 @@
     <button id="bQuit" title="Leave">🚪</button>
   </div>
   <div id="feed"></div>
+  <div id="chief" hidden></div>
   <div id="banner" hidden></div>
   <canvas id="mini" width="150" height="92"></canvas>
   <div id="sheet" hidden></div>
@@ -45,6 +46,11 @@
         <button data-size="0" class="on"><span>🎖️</span>Company</button>
         <button data-size="1"><span>⭐⭐</span>Battalion</button>
         <button data-size="2"><span>⭐⭐⭐</span>Brigade</button>
+      </div>
+      <div class="sizes diffs" id="diffs" title="Solo difficulty">
+        <button data-d="0">😌 Easy</button>
+        <button data-d="1" class="on">🙂 Normal</button>
+        <button data-d="2">😤 Hard</button>
       </div>
       <div class="twobig">
         <button id="bPractice" class="big"><span>🧍</span>Solo</button>
@@ -100,11 +106,11 @@
     <button id="bHome" class="big">🏠 Lobby</button>
   </div>
 </div>
-<script src="js/rng.js?v=4"></script>
-<script src="js/map.js?v=4"></script>
-<script src="js/brain.js?v=4"></script>
-<script src="js/sim.js?v=4"></script>
-<script src="js/render.js?v=4"></script>
-<script src="js/net.js?v=4"></script>
-<script src="js/ui.js?v=4"></script>
+<script src="js/rng.js?v=5"></script>
+<script src="js/map.js?v=5"></script>
+<script src="js/brain.js?v=5"></script>
+<script src="js/sim.js?v=5"></script>
+<script src="js/render.js?v=5"></script>
+<script src="js/net.js?v=5"></script>
+<script src="js/ui.js?v=5"></script>
 </body></html>
