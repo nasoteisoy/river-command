@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#141b24">
 <title>River Command</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌉</text></svg>">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head><body>
 <div id="game" hidden>
   <canvas id="cv"></canvas>
@@ -15,12 +15,22 @@
     <div class="score red" id="s1"><i></i><b>0</b></div>
   </div>
   <div id="tools">
-    <button id="bPause" title="Pause">⏸️</button>
-    <button id="bFit" title="Fit map">🗺️</button>
-    <button id="bSpeed" title="Speed" hidden>1×</button>
-    <button id="bTree" title="Command tree">🌳</button>
-    <button id="bQuit" title="Leave">🚪</button>
+    <button id="bSet" title="Settings"><span>⚙️</span><small>Settings</small></button>
+    <button id="bStats" title="Stats"><span>📊</span><small>Stats</small></button>
   </div>
+  <div id="metrics"></div>
+  <div id="setm" hidden>
+    <div class="sh">⚙️ Settings<button class="x" id="bSetX">✕</button></div>
+    <button id="bPause">⏸️ Pause</button>
+    <button id="bSpeed" hidden>⏩ Speed 1×</button>
+    <button id="bFit">🗺️ Fit map</button>
+    <button id="bTree">🌳 Officers</button>
+    <button id="bHint2">💡 How to play</button>
+    <button id="bQuit">🚪 Leave game</button>
+  </div>
+  <div id="stats" hidden></div>
+  <div id="toast" hidden></div>
+  <div id="hintc" hidden></div>
   <div id="feed"></div>
   <div id="chief" hidden></div>
   <div id="banner" hidden></div>
@@ -107,11 +117,11 @@
     <button id="bHome" class="big">🏠 Lobby</button>
   </div>
 </div>
-<script src="js/rng.js?v=8"></script>
-<script src="js/map.js?v=8"></script>
-<script src="js/brain.js?v=8"></script>
-<script src="js/sim.js?v=8"></script>
-<script src="js/render.js?v=8"></script>
-<script src="js/net.js?v=8"></script>
-<script src="js/ui.js?v=8"></script>
+<script src="js/rng.js?v=9"></script>
+<script src="js/map.js?v=9"></script>
+<script src="js/brain.js?v=9"></script>
+<script src="js/sim.js?v=9"></script>
+<script src="js/render.js?v=9"></script>
+<script src="js/net.js?v=9"></script>
+<script src="js/ui.js?v=9"></script>
 </body></html>
