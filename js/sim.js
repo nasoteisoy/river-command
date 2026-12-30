@@ -724,6 +724,19 @@
   function squad(B, s, dt) {
     if (s.alive <= 0) { s.state = 'Dead'; return; }
     s.st += dt;
+    // round 5: vision refreshes only every 0.5-0.8 s, so a killed target left tgt pointing at a corpse until
+    // the next refresh; the squad dropped Assault/Suppress for Move and snapped back a moment later.
+    // Pick the nearest living enemy that was visible at the last refresh instead.
+    if (s.tgt >= 0 && B.squads[s.tgt].alive <= 0) {
+      let best = -1, bd = 1e9;
+      const sight = P.sight * 1.25 * (B.map.onHill(s.x, s.y) ? 1.15 : 1);
+      for (const o of near(B, s.x, s.y, sight, NB2)) {
+        if (o.team === s.team || o.alive <= 0 || !o.vis) continue;
+        const d = dist(s.x, s.y, o.x, o.y);
+        if (d < bd && d <= sight && (d <= 80 || B.map.los(s.x, s.y, o.x, o.y) >= 0.2)) { bd = d; best = o.id; }
+      }
+      s.tgt = best;
+    }
     const e = s.tgt >= 0 && B.squads[s.tgt].alive > 0 ? B.squads[s.tgt] : null;
     const ed = e ? dist(s.x, s.y, e.x, e.y) : 1e9;
     const range = P.range * (B.map.onHill(s.x, s.y) ? 1.15 : 1);
