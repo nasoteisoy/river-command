@@ -778,6 +778,12 @@
       // watchdog: no progress for 6s -> re-path once, then settle here
       if (!s.wd || s.st < dt * 1.5 || dist(s.x, s.y, s.wd[0], s.wd[1]) > 12) s.wd = [s.x, s.y, B.time, 0];
       else if (B.time - s.wd[2] > 6) { if (!s.wd[3]) { s.goal = null; s.wd = [s.x, s.y, B.time, 1]; } else stop = true; }
+      // round 4: a squad heading for its formation lane that stopped short keeps its lane and tries again
+      // (giving up moved its target onto itself, and the formation moved it back: a shuffle in place)
+      if (stop && s.fx0 && !(s.role === 'flank' && s.stage) && dist(s.x, s.y, fx, fy) > 15 && (s.laneTry || 0) < 3 && B.time - (s.laneTryAt || -99) > 3) {
+        s.laneTry = B.time - (s.laneTryAt || -99) > 30 ? 1 : (s.laneTry || 0) + 1; s.laneTryAt = B.time;
+        s.goal = null; s.path = []; s.wd = null; stop = false;
+      }
       if (stop && dist(s.x, s.y, fx, fy) > 15) { if (s.role === 'flank' && s.stage) { s.fx = s.x; s.fy = s.y; } else { s.tx = s.x; s.ty = s.y; } s.wd = null; }
     } else if (ns === 'Assault') {
       if (ed > 70) go(B, s, e.x, e.y, dt, 1.1);
