@@ -248,3 +248,7 @@ body.sheetopen #bottom,body.sheetopen #chief,body.sheetopen #hintc{display:none}
   #tree{top:calc(192px + env(safe-area-inset-top));max-height:calc(100vh - 330px)}
 }
 #stats{z-index:13}
+
+/* round 6: officer picker wraps onto two rows on phones so names are not cut off */
+.who button{white-space:normal;line-height:1.15}
+@media (max-width:640px){ .who button{flex:1 1 28%;min-width:0;font-size:14px} }
