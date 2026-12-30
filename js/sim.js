@@ -490,6 +490,15 @@
         if (!byPlayer && (q.k === 'reserve' || list.some(l => l.s === q.s) || k.callRs === 1 || k.callRs === 3)) return;
       }
       const a = best.a[i];
+      // round 5: a company/battalion keeps the bridge it is on while that bridge is still on the orders above,
+      // instead of sliding to a neighbour a sibling left and sliding back when the plan changes (no officer call).
+      {
+        const pk = pendingTasks(k);
+        if (top.ai && pk.length === 1 && pk[0].k !== 'reserve' && list.some(l => l.s === pk[0].s) && !(a >= 0 && tasks[a].src.s === pk[0].s) && !k.fresh) {
+          const held = list.find(l => l.s === pk[0].s);
+          return giveU(B, k, [copyT(held)], held.d ? 'guard' : held.k);
+        }
+      }
       if (a < 0) return giveU(B, k, [{ s: rs.id, k: 'reserve', h: 0 }], 'reserve');
       let out = [tasks[a].src];
       if (best.extra[i] != null) out.push(tasks[best.extra[i]].src);
