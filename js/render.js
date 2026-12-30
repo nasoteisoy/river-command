@@ -154,6 +154,7 @@
     const symA = !big ? 0 : zr < 1.25 ? 1 : zr > 1.95 ? 0 : 1 - (zr - 1.25) / 0.7;
     const dotA = !big ? 1 : zr < 1.25 ? 0 : zr > 1.95 ? 1 : (zr - 1.25) / 0.7;
     const symbols = symA > 0.02;
+    const low = V.low || 0; // round 4 adaptive low-effects level: 0 full, 1 lighter, 2 lightest
     S.symA = symA; S.dotA = dotA; S.zr = zr;
     // far out on a big map: hide minor spots unless they matter right now
     const far = (snap.sz || 0) > 0 && (zr < 1.7 || z < 0.16);
@@ -216,6 +217,7 @@
     for (const s of squads) {
       const e = S.sq[s.tgt];
       if (!e || snap.pa || snap.end) continue;
+      if (low >= 2 && (s.id & 1)) continue; // low effects: half the tracers
       if (Math.sin(now / 70 + s.id * 7.1) < (symbols ? 0.2 : 0.55)) continue;
       const j = Math.sin(now / 130 + s.id) * 14;
       c.strokeStyle = 'rgba(255,245,170,0.85)';
@@ -224,6 +226,24 @@
     // dots (hidden when zoomed out on big battles: unit symbols instead)
     const spread = Math.max(1, 0.45 / z), rad = Math.max(6, 2.2 / z);
     c.globalAlpha = dotA;
+    if (low >= 1 && dotA >= 0.02) {
+      // low effects: batched dots, a few fill/stroke calls instead of two per dot
+      const fill = [new Path2D(), new Path2D()], rim = [new Path2D(), new Path2D()];
+      for (const s of squads) {
+        const fx = Math.cos(s.face), fy = Math.sin(s.face);
+        const sel = S.sel === s.pl;
+        for (let d = 0; d < s.n; d++) {
+          const lx = (Math.floor(d / 4) - 0.5) * 16 * spread, ly = ((d % 4) - 1.5) * 15 * spread + (d % 2) * 4;
+          const x = s.x - lx * fx - ly * fy, y = s.y - lx * fy + ly * fx;
+          fill[s.team].moveTo(x + rad, y); fill[s.team].arc(x, y, rad, 0, 6.283);
+          rim[sel ? 1 : 0].moveTo(x + rad, y); rim[sel ? 1 : 0].arc(x, y, rad, 0, 6.283);
+        }
+      }
+      for (let k = 0; k < 2; k++) { c.fillStyle = TEAM[k]; c.fill(fill[k]); }
+      c.lineWidth = 1.2 / z;
+      c.strokeStyle = '#fff'; c.stroke(rim[0]);
+      c.strokeStyle = '#fde047'; c.stroke(rim[1]);
+    } else
     for (const s of dotA < 0.02 ? [] : squads) {
       const fx = Math.cos(s.face), fy = Math.sin(s.face);
       for (let d = 0; d < s.n; d++) {
@@ -240,7 +260,7 @@
       c.globalAlpha = 1;
     }
     // casualty puffs: a fading smoke ring where a squad was wiped out
-    for (const q of snap.cs || []) {
+    for (const q of low >= 2 ? [] : snap.cs || []) {
       const age = q[3] / 10;
       c.globalAlpha = Math.max(0, 0.7 - age * 0.17);
       c.beginPath(); c.arc(q[0], q[1], 14 + age * 16, 0, 6.283);
@@ -462,15 +482,21 @@
       const [x, y] = toScreen(V, g.x, g.y);
       const ph = (now / 180 + g.x * 0.01) % 1;
       const R0 = 9 + Math.min(10, g.n * 1.2);
+      if (V.low) {
+        // cheaper glow: two flat discs instead of a radial gradient
+        c.fillStyle = 'rgba(255,140,30,0.16)'; c.beginPath(); c.arc(x, y, R0 * 3.2, 0, 6.283); c.fill();
+        c.fillStyle = 'rgba(255,170,40,' + (0.4 + 0.2 * Math.sin(now / 90 + g.x)) + ')'; c.beginPath(); c.arc(x, y, R0 * 1.6, 0, 6.283); c.fill();
+      } else {
       const glow = c.createRadialGradient(x, y, 2, x, y, R0 * 3.2);
       glow.addColorStop(0, 'rgba(255,170,40,' + (0.45 + 0.25 * Math.sin(now / 90 + g.x)) + ')');
       glow.addColorStop(1, 'rgba(255,120,20,0)');
       c.fillStyle = glow; c.beginPath(); c.arc(x, y, R0 * 3.2, 0, 6.283); c.fill();
+      }
       c.globalAlpha = 0.45 + 0.4 * Math.sin(now / 120 + g.y);
       c.beginPath(); c.arc(x, y, R0 + ph * 14, 0, 6.283); c.strokeStyle = '#fb923c'; c.lineWidth = 3; c.stroke();
       // quick flashes
       const fl = Math.sin(now / 60 + g.y * 0.3);
-      if (fl > 0.6) { c.globalAlpha = 0.9; c.beginPath(); c.arc(x + Math.sin(now / 37 + g.x) * R0 * 0.6, y + Math.cos(now / 41 + g.y) * R0 * 0.6, 4 + fl * 3, 0, 6.283); c.fillStyle = '#fff7cc'; c.fill(); }
+      if (fl > 0.6 && !(V.low >= 2)) { c.globalAlpha = 0.9; c.beginPath(); c.arc(x + Math.sin(now / 37 + g.x) * R0 * 0.6, y + Math.cos(now / 41 + g.y) * R0 * 0.6, 4 + fl * 3, 0, 6.283); c.fillStyle = '#fff7cc'; c.fill(); }
       c.globalAlpha = 1;
       emoji(c, '💥', x, y, R0 + 6);
     }

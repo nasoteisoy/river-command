@@ -16,7 +16,7 @@
   function fit() { V.cam.z = fitZ(); V.cam.x = MW() / 2; V.cam.y = MH() / 2; }
   function resize() {
     const old = V.rot, first = V.w === 1;
-    V.w = innerWidth; V.h = innerHeight; V.dpr = Math.min(2, devicePixelRatio || 1);
+    V.w = innerWidth; V.h = innerHeight; V.dpr = Math.min(2, devicePixelRatio || 1, V.dprCap || 2);
     cv.width = V.w * V.dpr; cv.height = V.h * V.dpr;
     V.rot = V.h > V.w * 1.1 ? (V.team ? 2 : 1) : 0;
     if (first || old !== V.rot) fit();
@@ -428,14 +428,39 @@
     if (now - pub >= 200) { pub = now; refresh(); if (G.net) publish(now); }
   }
   setInterval(tick, 50);
+  // round 4: adaptive low-effects mode. Watches real frame spacing; when frames get slow it
+  // steps down (lower pixel ratio, batched dots, cheaper glow, fewer tracers and puffs), and
+  // steps back up only after a long stretch of smooth frames.
+  const FX = { ema: 16.7, last: 0, slow: 0, fast: 0, level: 0, changes: 0 };
+  G.fx = FX;
+  function adaptFx(now) {
+    if (FX.last) {
+      const dt = now - FX.last;
+      if (dt < 500) FX.ema += (dt - FX.ema) * 0.05;
+    }
+    FX.last = now;
+    if (FX.ema > 30) { FX.slow++; FX.fast = 0; } else if (FX.ema < 19) { FX.fast++; FX.slow = 0; } else { FX.slow = 0; FX.fast = 0; }
+    let lv = FX.level;
+    if (FX.slow > 45 && lv < 2) { lv++; FX.slow = 0; }
+    else if (FX.fast > 900 && lv > 0) { lv--; FX.fast = 0; }
+    if (lv !== FX.level) {
+      FX.level = lv; FX.changes++;
+      V.low = lv; V.dprCap = lv === 0 ? 2 : lv === 1 ? 1.5 : 1;
+      const old = V.dpr;
+      V.dpr = Math.min(2, devicePixelRatio || 1, V.dprCap);
+      if (old !== V.dpr) { cv.width = V.w * V.dpr; cv.height = V.h * V.dpr; }
+    }
+  }
+  let miniN = 0;
   function frame(now) {
     requestAnimationFrame(frame);
+    adaptFx(now);
     const S = G.S;
     if (!S || !S.snap) return;
     for (const s of Object.values(S.sq)) { const f = s.span ? Math.min(1, (now - s.t0) / s.span) : 1; s.x = s.x0 + (s.x1 - s.x0) * f; s.y = s.y0 + (s.y1 - s.y0) * f; }
     R.draw(ctx, V, S, now);
     if (!(S.snap.sz && (V.cam.z / V.fitZ < 1.7 || V.cam.z < 0.16))) { R.drawContested(ctx, V, S, now); R.drawFights(ctx, V, S, now); }
-    R.minimap(mctx, V, S, 150, 92);
+    if (!(V.low >= 2) || (miniN++ % 3) === 0) R.minimap(mctx, V, S, 150, 92);
   }
   requestAnimationFrame(frame);
 
