@@ -702,7 +702,9 @@
 
   // ---------- squad FSM ----------
   function go(B, s, x, y, dt, mul) {
-    if (!s.goal || dist(s.goal.x, s.goal.y, x, y) > 50) {
+    // an empty path while still short of the goal means the old route ended elsewhere (target moved): re-path
+    const stale = !s.path.length && dist(s.x, s.y, x, y) > 8;
+    if (!s.goal || stale || dist(s.goal.x, s.goal.y, x, y) > 50) {
       if (B.paths > 10 + B.size * 16) return false;
       if (B.pathsT && B.pathsT[s.team] > (10 + B.size * 16) / 2) return false;
       if (B.pathsT) B.pathsT[s.team]++;
@@ -1082,31 +1084,38 @@
   }
 
   // ---------- bridge formation: squads sharing a bridge spread along the bank ----------
+  // round 4: each squad keeps its own lane for as long as it stays at the bridge, so lanes don't
+  // renumber (and squads don't shuffle back and forth) whenever a neighbour joins, leaves or charges.
   function formation(B) {
     const groups = {};
     for (const s of B.squads) {
-      if (s.alive <= 0 || s.spot == null || s.spot < 0 || s.bx == null) continue;
-      if (!['hold', 'assault', 'suppress', 'screen', 'block'].includes(s.role)) continue;
-      if (s.state === 'Assault' || s.state === 'FallBack') continue;
+      if (s.alive <= 0 || s.spot == null || s.spot < 0 || s.bx == null) { s.fl = null; continue; }
+      if (!['hold', 'assault', 'suppress', 'screen', 'block'].includes(s.role)) { s.fl = null; continue; }
       const sp = B.map.spots[s.spot];
-      if (Math.hypot(s.bx - sp.x, s.by - sp.y) > 330) continue;
-      if (Math.hypot(s.x - sp.x, s.y - sp.y) > 380) continue;
+      if (Math.hypot(s.bx - sp.x, s.by - sp.y) > 330 || Math.hypot(s.x - sp.x, s.y - sp.y) > 380) { s.fl = null; continue; }
       (groups[s.team + ':' + s.spot] = groups[s.team + ':' + s.spot] || []).push(s);
     }
     for (const key in groups) {
       const g = groups[key];
-      if (g.length < 2) { for (const s of g) if (s.fx0 != null) { s.tx = s.bx; s.ty = s.by; s.fx0 = null; } continue; }
       const sp = B.map.spots[g[0].spot];
-      g.sort((a, b) => a.id - b.id);
-      const n = g.length, gap = Math.min(62, 520 / n);
-      g.forEach((s, i) => {
-        const off = (i - (n - 1) / 2) * gap;
+      // lanes: keep held lanes, newcomers take the free lane nearest the middle
+      const taken = new Set();
+      for (const s of g) if (s.fl && s.fl.k === key && !taken.has(s.fl.i)) taken.add(s.fl.i); else s.fl = null;
+      const order = [0]; for (let j = 1; j < 40; j++) order.push(j, -j);
+      for (const s of g.sort((a, b) => a.id - b.id)) if (!s.fl) { const i = order.find(j => !taken.has(j)); taken.add(i); s.fl = { k: key, i }; }
+      const lanes = g.map(s => s.fl.i), lo = Math.min(...lanes), hi = Math.max(...lanes);
+      const mid = (lo + hi) / 2, span = hi - lo + 1;
+      const movers = g.filter(s => s.state !== 'Assault' && s.state !== 'FallBack');
+      if (g.length < 2) { for (const s of movers) if (s.fx0 != null) { s.tx = s.bx; s.ty = s.by; s.fx0 = null; } continue; }
+      const gap = Math.min(62, 520 / span);
+      for (const s of movers) {
+        const off = (s.fl.i - mid) * gap;
         const side = B.map.side(s.bx, s.by);
-        const back = (i % 2) * 44 * (side === s.team ? 1 : -1);
+        const back = (Math.abs(s.fl.i) % 2) * 44 * (side === s.team ? 1 : -1);
         const p = B.map.clear(s.bx - dir(s.team) * back, sp.y + off + (s.by - sp.y) * 0.15);
         if (Math.hypot(p.x - s.tx, p.y - s.ty) > 14) { s.tx = p.x; s.ty = p.y; }
         s.fx0 = 1;
-      });
+      }
     }
   }
 
